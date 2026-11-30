@@ -3762,6 +3762,7 @@ func Test_Redact_AProviderTokenIsNotTakenFromInsideALongerString(t *testing.T) {
 		"github_pat_" + r("a1B2", 6) + "_" + r("c3D4", 15),
 		"npm_" + r("a1B2", 9),
 		"glpat-" + r("a1B2", 5),
+		"bitpat_" + r("a1B2_c3-", 4),
 	} {
 		for _, line := range []string{
 			token,

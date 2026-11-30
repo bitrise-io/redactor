@@ -737,6 +737,7 @@ var signatureExamples = map[string][]string{ //nolint:gochecknoglobals
 	"JWT":                                    {"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-def_123"},
 	"GitHub token":                           {"ghp_" + rep("a1B2", 9), "GITHUB_TOKEN=ghs_" + rep("a1B2", 9), "oauth2:gho_" + rep("a1B2", 9) + "@github.com"},
 	"GitHub fine-grained token":              {"github_pat_" + rep("a1B2_", 10), "GH=github_pat_" + rep("a1B2", 6) + "_" + rep("c3D4", 15)},
+	"Bitrise personal access token":          {"bitpat_" + rep("a1B2_c3-", 4), "BITRISE_PAT:bitpat_" + rep("Zx9", 10)},
 	"GitLab token":                           {"glpat-" + rep("a1B2", 5)},
 	"npm token":                              {"npm_" + rep("a1B2", 9), "npm_" + rep("a1B2", 12)},
 	"OpenAI or Anthropic API key":            {"sk-proj-" + rep("a1B2", 6), "sk-ant-api03-" + rep("a1B2_", 5)},

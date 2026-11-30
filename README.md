@@ -97,8 +97,8 @@ Other behaviour worth knowing:
   `API_KEY: NIX_PROFILES:/nix/profiles`, `DEPLOY_TOKEN: DOCKER_TOKEN:[REDACTED]`. After a password or a secret, which take the rest of the line, a mask is left
   when what follows it has no digit and no double quote in it, or is the rest of an env dump
   (`PASSWORD:[REDACTED] BUILD_NUMBER:6810 CI:true`); `<unset>` when nothing follows it.
-- **A provider token is not taken from inside a longer string.** The GitHub, GitLab, npm and Hugging
-  Face tokens are taken when what stands before their prefix is not a
+- **A provider token is not taken from inside a longer string.** The GitHub, GitLab, npm, Hugging
+  Face and Bitrise (`bitpat_…`) tokens are taken when what stands before their prefix is not a
   letter, a digit or one of `_~+/-`, so a prefix that stands by chance in a compilation cache key of
   Xcode (`0~7yPI…hf_…==`) is kept; one after `=`, `:`, a space or a quote is taken. A Hugging Face
   token is `hf_` and 34 letters and digits. One that follows a slash is taken in the credentials of a
