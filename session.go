@@ -136,7 +136,7 @@ func (s *Session) RedactKeyValue(key, value string) string {
 
 	exempt := isExemptEnv(key, masked)
 	if !exempt && s.r.matchesName(key) {
-		return s.r.redactBySignatures(key, value, s.placeholders.of(unquote(value)), s.placeholders)
+		return s.r.redactBySignatures(key, value, wholeValue(value, s.placeholders), s.placeholders)
 	}
 
 	// A value that is all declared secrets is their placeholders.

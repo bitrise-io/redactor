@@ -133,6 +133,112 @@ var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
 // anyPlaceholder matches a placeholder, in which a declared secret is not looked for.
 var anyPlaceholder = regexp.MustCompile(placeholderPattern)
 
+// isSeparator reports whether c may stand between two placeholders without anything to redact in it:
+// a space, a quote, a bracket, or what separates the entries of a list or a map.
+func isSeparator(c byte) bool {
+	return strings.IndexByte(" \t\r\n\v\f\"'`\\()[]{},;:=&#", c) >= 0
+}
+
+// escapedSeparator reports whether s begins with a line break or a tab written as an escape, as in a
+// string of JSON: \n, \r, \t.
+func escapedSeparator(s string) bool {
+	return len(s) >= 2 && s[0] == '\\' && (s[1] == 'n' || s[1] == 'r' || s[1] == 't')
+}
+
+// separatorAfter and separatorBefore return how long the separator s begins or ends with is, or 0.
+func separatorAfter(s string) int {
+	switch {
+	case escapedSeparator(s):
+		return 2
+	case s != "" && isSeparator(s[0]):
+		return 1
+	}
+
+	return 0
+}
+
+func separatorBefore(s string) int {
+	switch {
+	case len(s) >= 2 && escapedSeparator(s[len(s)-2:]):
+		return 2
+	case s != "" && isSeparator(s[len(s)-1]):
+		return 1
+	}
+
+	return 0
+}
+
+func hasPlaceholderMarker(s string) bool {
+	return strings.Contains(s, RedactedMarker) || strings.Contains(s, LegacyRedactedMarker)
+}
+
+// aroundPlaceholders returns, for a part a rule redacts that has placeholders in it, the runs of it to
+// put a placeholder of their own in place of: between and around the placeholders, each run without
+// the separators at its ends, and none that is separators alone. A placeholder is never part of one,
+// so that redacting again changes no placeholder. It is not ok when part has no placeholder.
+func aroundPlaceholders(part string) ([]span, bool) {
+	if !hasPlaceholderMarker(part) {
+		return nil, false
+	}
+
+	found := anyPlaceholder.FindAllStringIndex(part, -1)
+	if found == nil {
+		return nil, false
+	}
+
+	var runs []span
+
+	add := func(start, end int) {
+		for n := separatorAfter(part[start:end]); n > 0; n = separatorAfter(part[start:end]) {
+			start += n
+		}
+
+		for n := separatorBefore(part[start:end]); n > 0; n = separatorBefore(part[start:end]) {
+			end -= n
+		}
+
+		if start < end {
+			runs = append(runs, span{start: start, end: end})
+		}
+	}
+
+	from := 0
+	for _, f := range found {
+		add(from, f[0])
+		from = f[1]
+	}
+
+	add(from, len(part))
+
+	return runs, true
+}
+
+// redactRuns puts the placeholder of each of the runs, sorted and apart, in place of it in s, and
+// tells t (when not nil) where, offset by at.
+func redactRuns(dst []byte, s string, runs []span, p placeholders, t *tracker, at int) []byte {
+	last := 0
+
+	for _, r := range runs {
+		placeholder := p.of(s[r.start:r.end])
+		t.add(at+r.start, at+r.end, len(placeholder), false)
+		dst = append(dst, s[last:r.start]...)
+		dst = append(dst, placeholder...)
+		last = r.end
+	}
+
+	return append(dst, s[last:]...)
+}
+
+// wholeValue is what a name rule puts in place of a value: its placeholder, or, when there are
+// placeholders in it, the placeholders of the runs around them.
+func wholeValue(value string, p placeholders) string {
+	if runs, ok := aroundPlaceholders(value); ok {
+		return string(redactRuns(nil, value, runs, p, nil, 0))
+	}
+
+	return p.of(unquote(value))
+}
+
 // replacesOnlyPlaceholders reports whether the part of the match m of s that the signature would put
 // a placeholder in place of is already placeholders. Such a match is left as it is: redacting it again
 // would only change placeholders that were made elsewhere, by an earlier version or with another key.
@@ -413,15 +519,23 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
+		b = append(b, s[last:m[0]]...)
+		last = m[1]
+
 		out, start, end, copies := sig.replaceFound(found, p)
+		if runs, ok := aroundPlaceholders(found[start:end]); ok && out != found && !copies {
+			b = append(b, found[:start]...)
+			b = redactRuns(b, found[start:end], runs, p, t, m[0]+start)
+			b = append(b, found[end:]...)
+
+			continue
+		}
 
 		if out != found {
 			t.add(m[0]+start, m[0]+end, len(out)-start-(len(found)-end), copies)
 		}
 
-		b = append(b, s[last:m[0]]...)
 		b = append(b, out...)
-		last = m[1]
 	}
 
 	return string(append(b, s[last:]...))
@@ -430,7 +544,8 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 // replaceFound is what a match becomes, with its groups taken from the match on its own, where in
 // found the part is that the placeholder took the place of, and whether what took its place may have
 // a copy of some of that part in it: it may when what the template keeps is not what found starts and
-// ends with, and that part is then all of found.
+// ends with, and that part is then all of found. A caller puts placeholders around the ones already
+// in that part (aroundPlaceholders) when it may not have a copy.
 func (sig *Signature) replaceFound(found string, p placeholders) (string, int, int, bool) {
 	// A match whose value is a bare shell variable reference carries no literal secret — leave it
 	// intact instead of over-redacting.
@@ -474,6 +589,28 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 	return sig.CompiledRegex.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", replace, 1)), start, end, !ok
 }
 
+// leavesInOnePass reports whether the match m of s, with its groups, is to be left as it is.
+func (sig *Signature) leavesInOnePass(s string, m []int) bool {
+	found := s[m[0]:m[1]]
+
+	// Group 1 is taken as it was from the match alone: its length from the match start, and empty
+	// when it did not take part.
+	if sig.hasLabel() && len(m) > 3 {
+		group := 0
+		if m[2] >= 0 {
+			group = m[3] - m[2]
+		}
+
+		if shellVarRef.MatchString(found[group:]) || sig.skips(found[group:]) {
+			return true
+		}
+	} else if sig.skips(found) {
+		return true
+	}
+
+	return sig.replacesOnlyPlaceholders(s, m)
+}
+
 // replaceInOnePass is what replaceAllMatches does, with the matches and their groups taken from one search.
 func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) string {
 	matches := sig.allMatches(s, true)
@@ -489,32 +626,21 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 		b = append(b, s[last:m[0]]...)
 		last = m[1]
 
-		// Group 1 is taken as it was from the match alone: its length from the match start, and empty
-		// when it did not take part.
-		if sig.hasLabel() && len(m) > 3 {
-			group := 0
-			if m[2] >= 0 {
-				group = m[3] - m[2]
-			}
-
-			if shellVarRef.MatchString(found[group:]) || sig.skips(found[group:]) {
-				b = append(b, found...)
-
-				continue
-			}
-		} else if sig.skips(found) {
-			b = append(b, found...)
-
-			continue
-		}
-
-		if sig.replacesOnlyPlaceholders(s, m) {
+		if sig.leavesInOnePass(s, m) {
 			b = append(b, found...)
 
 			continue
 		}
 
 		start, end, ok := sig.replaced(s, m)
+		if runs, has := aroundPlaceholders(s[start:end]); has && ok {
+			b = append(b, s[m[0]:start]...)
+			b = redactRuns(b, s[start:end], runs, p, t, start)
+			b = append(b, s[end:m[1]]...)
+
+			continue
+		}
+
 		replace := p.of(unquote(s[start:end]))
 		before := len(b)
 

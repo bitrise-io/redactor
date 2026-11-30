@@ -3350,10 +3350,10 @@ func Test_NewSession_TheZeroRedactorPanicsWithAClearMessage(t *testing.T) {
 	assert.NotPanics(t, func() { newRedactor(t).NewSession().Redact("token=abc123") })
 }
 
-// After a password or a secret the value runs to the end of the line, so a placeholder there that
-// is followed by more of it, glued to it or with a digit or a double quote in it, is redacted again
-// with what follows. One followed by words alone is kept as a mask is: it may stand for a quoted
-// value whose quotes went with it.
+// After a password or a secret the value runs to the end of the line, so what follows a placeholder
+// there, glued to it or with a digit or a double quote in it, is redacted again. The placeholder
+// stays as it is and what follows it gets a placeholder of its own. A placeholder followed by words
+// alone is kept as a mask is: it may stand for a quoted value whose quotes went with it.
 func Test_Redact_APlaceholderFollowedByMoreOfAPasswordIsRedactedAgain(t *testing.T) {
 	t.Parallel()
 
@@ -3361,9 +3361,9 @@ func Test_Redact_APlaceholderFollowedByMoreOfAPasswordIsRedactedAgain(t *testing
 	foo := s.Placeholder("foo")
 
 	for line, want := range map[string]string{
-		"password=" + foo + " bar9":            "password=" + s.Placeholder(foo+" bar9"),
-		"password=" + foo + "suffix":           "password=" + s.Placeholder(foo+"suffix"),
-		"secret: " + foo + ` and "more" words`: "secret: " + s.Placeholder(foo+` and "more" words`),
+		"password=" + foo + " bar9":            "password=" + foo + " " + s.Placeholder("bar9"),
+		"password=" + foo + "suffix":           "password=" + foo + s.Placeholder("suffix"),
+		"secret: " + foo + ` and "more" words`: "secret: " + foo + " " + s.Placeholder(`and "more" words`),
 		"password=" + foo + " bar baz":         "password=" + foo + " bar baz",
 		`{"password":"` + foo + `","x":"y9"}`:  `{"password":"` + foo + `","x":"y9"}`,
 	} {
@@ -3375,8 +3375,76 @@ func Test_Redact_APlaceholderFollowedByMoreOfAPasswordIsRedactedAgain(t *testing
 
 	once = s.Redact(`password: "abc123" # note 2`)
 	assert.Equal(t, "password: "+s.Placeholder("abc123")+" # note 2", once)
-	assert.Equal(t, "password: "+s.Placeholder(s.Placeholder("abc123")+" # note 2"), s.Redact(once),
+	assert.Equal(t, "password: "+s.Placeholder("abc123")+" # "+s.Placeholder("note 2"), s.Redact(once),
 		"a line whose quotes went with its value is not redacted twice the same way")
+}
+
+// A placeholder in the input is a hard boundary: no pass removes, changes or hashes it again. What a
+// rule would take with it, but for separators, gets placeholders of its own, so nothing that was
+// redacted with the placeholder before is left in clear.
+func Test_APlaceholderIsNeverRedactedAgain(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, existing := range []string{"<sha256@ab12cd34>", "<hmac@5e6f7a8b>"} {
+		lines := map[string]string{
+			"deploy --password=" + existing + " --retries 3": "deploy --password=" + existing + " " + s.Placeholder("--retries 3"),
+			"token=" + existing + "suffix":                   "token=" + existing + s.Placeholder("suffix"),
+			"token=suffix" + existing:                        "token=" + s.Placeholder("suffix") + existing,
+			`token="` + existing + `abc"`:                    `token="` + existing + s.Placeholder("abc") + `"`,
+			"api_key=" + existing + ":" + existing:           "api_key=" + existing + ":" + existing,
+			"https://" + existing + ":abc123secret@example.com/x": "https://" + existing + ":" + s.Placeholder("abc123secret") +
+				"@example.com/x",
+		}
+
+		for line, want := range lines {
+			got := s.Redact(line)
+			assert.Equal(t, want, got, line)
+			assert.Equal(t, got, s.Redact(got), "again: %s", line)
+			// A password takes the rest of a line, and only the value after it in an env value.
+			if !strings.HasPrefix(line, "deploy") {
+				assert.Equal(t, want, s.RedactKeyValue("BUILD_LOG", line), "as an env value: %s", line)
+			}
+		}
+
+		assert.Equal(t, "--password="+existing+" --retries 3", s.RedactKeyValue("BUILD_LOG", "--password="+existing+" --retries 3"))
+
+		for key, value := range map[string]string{
+			"API_TOKEN":    "foo " + existing + " bar",
+			"DB_PASSWORD":  existing + "abc123secret",
+			"SIGNING_KEY":  `"` + existing + `", "abc"`,
+			"SUDO_COMMAND": "deploy --password=" + existing + " --retries 3",
+		} {
+			got := s.RedactKeyValue(key, value)
+			assert.Contains(t, got, existing, "%s=%s", key, value)
+			assert.NotContains(t, got, "abc", "%s=%s", key, value)
+			assert.Equal(t, got, s.RedactKeyValue(key, got), "again: %s=%s", key, value)
+		}
+
+		assert.Equal(t, s.Placeholder("foo")+" "+existing+" "+s.Placeholder("bar"), s.RedactKeyValue("API_TOKEN", "foo "+existing+" bar"))
+		assert.Equal(t, `"`+existing+`", "`+s.Placeholder("abc")+`"`, s.RedactKeyValue("SIGNING_KEY", `"`+existing+`", "abc"`))
+	}
+
+	t.Run("a declared secret next to a placeholder", func(t *testing.T) {
+		t.Parallel()
+
+		declared := newSession(t)
+		declared.AddSecrets("hunter2")
+
+		const existing = "<sha256@ab12cd34>"
+
+		note := newSession(t)
+		note.AddSecrets("note")
+		assert.Equal(t, "password: "+note.Placeholder("abc")+" # "+note.Placeholder("note"), note.Redact(`password: "abc" # note`))
+
+		for _, line := range []string{"token=" + existing + "hunter2", "password: " + existing + " x hunter2 9", "x " + existing + "hunter2"} {
+			got := declared.Redact(line)
+			assert.Contains(t, got, existing, line)
+			assert.NotContains(t, got, "hunter2", line)
+			assert.Equal(t, got, declared.Redact(got), "again: %s", line)
+		}
+	})
 }
 
 // A declared secret is masked after the signatures have run on the line as it is, so the value of

@@ -262,10 +262,65 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
+		if told && refPlaceholder.MatchString(found[start:end]) {
+			edits = append(edits, refAroundPlaceholders(found[start:end], m[0]+start, p)...)
+
+			continue
+		}
+
 		edits = append(edits, refEdit{start: m[0] + start, end: m[0] + end, text: out[start : len(out)-(len(found)-end)], copies: !told})
 	}
 
 	return edits
+}
+
+var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
+
+// refLeadingSeparators and refTrailingSeparators match what may stand between two placeholders with
+// nothing to redact in it, at the start and at the end of a stretch: spaces, quotes, brackets, list
+// and map punctuation, and an escaped line break or tab.
+var (
+	refLeadingSeparators  = regexp.MustCompile("^(?:\\\\[nrt]|[ \\t\\r\\n\\v\\f\"'`\\\\()\\[\\]{},;:=&#])*")
+	refTrailingSeparators = regexp.MustCompile("(?:\\\\[nrt]|[ \\t\\r\\n\\v\\f\"'`\\\\()\\[\\]{},;:=&#])*$")
+)
+
+// refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
+// of part, which stands at offset: each stretch between two of them, or before the first or after the
+// last, without separators at its ends, when anything is left.
+func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
+	var edits []refEdit
+
+	stretch := func(start, end int) {
+		text := part[start:end]
+		lead := len(refLeadingSeparators.FindString(text))
+		core := text[lead:]
+		core = core[:len(core)-len(refTrailingSeparators.FindString(core))]
+
+		if core == "" {
+			return
+		}
+
+		edits = append(edits, refEdit{start: offset + start + lead, end: offset + start + lead + len(core), text: p.of(core)})
+	}
+
+	last := 0
+	for _, loc := range refPlaceholder.FindAllStringIndex(part, -1) {
+		stretch(last, loc[0])
+		last = loc[1]
+	}
+
+	stretch(last, len(part))
+
+	return edits
+}
+
+// refWholeValue is what a name rule puts in place of a value.
+func refWholeValue(value string, p placeholders) string {
+	if refPlaceholder.MatchString(value) {
+		return refApply(value, refAroundPlaceholders(value, 0, p))
+	}
+
+	return p.of(refUnquote(value))
 }
 
 // refReplaceOne is what a match becomes, or the match itself when it is to be left alone. Whether
@@ -433,7 +488,7 @@ func (s *Session) refKeyValue(key, value string) string {
 	case alreadyRedacted.MatchString(value), secretReference.MatchString(value) && secretReference.MatchString(masked):
 		return masked
 	case !exempt && s.r.refBySignatures(key, "", "<named>", s.placeholders) == "<named>":
-		return s.r.refBySignatures(key, value, s.placeholders.of(refUnquote(value)), s.placeholders)
+		return s.r.refBySignatures(key, value, refWholeValue(value, s.placeholders), s.placeholders)
 	case alreadyRedacted.MatchString(masked):
 		return masked
 	case exempt:

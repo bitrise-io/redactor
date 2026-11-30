@@ -7,7 +7,8 @@ import "testing"
 // on whatever line, key and secrets the fuzzer comes up with: `go test -fuzz FuzzRedactMatchesTheReference`.
 // On a line with no placeholder in it, it also holds Redact and RedactKeyValue with the secrets
 // declared to leave no part of the line in clear that they do not leave in clear with none declared
-// (hidesAtLeast).
+// (hidesAtLeast). On any line Redact changes nothing when run again, and no method loses a
+// placeholder of the line.
 func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add("deploy --api-key=abc123 https://user:pass@example.com", "API_TOKEN", "abc123", "pass")
 	f.Add("Authorization: Bearer abc.def.ghi", "content", "abc", "bc.d")
@@ -60,5 +61,39 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 		if part, ok := hidesAtLeast(got, none.RedactKeyValue(key, line)); clean && !ok {
 			t.Fatalf("RedactKeyValue(%q, %q) with %q and %q declared leaves %q in clear", key, line, secret1, secret2, part)
 		}
+
+		if once := session.Redact(line); session.Redact(once) != once {
+			t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
+		}
+
+		keepsPlaceholders(t, line, map[string]string{
+			"Redact":               session.Redact(line),
+			"RedactBySecretValues": session.RedactBySecretValues(line),
+			"RedactKeyValue":       got,
+		})
 	})
+}
+
+// keepsPlaceholders fails when a placeholder of the input is missing from an output: no pass may
+// remove, change or hash again a placeholder it was given.
+func keepsPlaceholders(t *testing.T, input string, outputs map[string]string) {
+	t.Helper()
+
+	want := map[string]int{}
+	for _, p := range anyPlaceholder.FindAllString(input, -1) {
+		want[p]++
+	}
+
+	for method, out := range outputs {
+		have := map[string]int{}
+		for _, p := range anyPlaceholder.FindAllString(out, -1) {
+			have[p]++
+		}
+
+		for p, n := range want {
+			if have[p] < n {
+				t.Fatalf("%s(%q) = %q loses the placeholder %s", method, input, out, p)
+			}
+		}
+	}
 }

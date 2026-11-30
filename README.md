@@ -200,24 +200,29 @@ header is its scheme and its value (`Bearer abc`), and a base64 blob that decode
 encoded text. With 32 bits, unrelated values start to share a placeholder once there are tens of
 thousands of them.
 
-A value that is already redacted stays as it is. An env value that is nothing but placeholders, and
-a match in which what a rule would replace is nothing but placeholders (after a label, in the
-credentials of a URL, as the credential of an `Authorization` header), is passed over, whether they
-are `<hmac@…>` ones of any key or the `<sha256@…>` ones earlier versions made. So an env map an
-older client redacted keeps its placeholders when it is redacted again on arrival. A line does not
-always: where a placeholder is only part of what a rule would replace (`token=<sha256@…>suffix`),
-the whole is redacted again. After a password or a secret, whose value runs to the end of the line,
-a placeholder in the input is treated as a mask: it is redacted again with what follows when
-something is glued to it or what follows has a digit or a double quote in it
-(`password=<hmac@…> bar9`), and kept with words that have neither (`password=<hmac@…> --verbose`).
-As the quotes of a value go with it, `password: "abc" # note 2` becomes `password: <hmac@…> # note 2`
-and, redacted again, loses `# note 2`. A placeholder `Redact` puts in place of a declared secret is
-no mask to the signatures' first pass, which sees the line as it is, so with `foo` declared
-`db_password: foo horse battery staple` loses all of its value, as it does with nothing declared.
-The second pass, after the declared secrets are masked, sees their placeholders as any redacting
-again would: a declared secret after a password or a secret joins its value, as a placeholder has
-digits in it, so with `note` declared `password: "abc" # note` becomes `password: <hmac@…>`, one
-placeholder for all of its tail.
+A placeholder in the input, `<hmac@…>` of any key or `<sha256@…>` of earlier versions, is never
+removed, changed or hashed again: not by a signature, a name rule, base64, the random look or a
+declared secret. Where a rule would replace a placeholder together with other text, the placeholder
+stays as it is and every run of that other text gets a placeholder of its own, without the spaces,
+quotes, brackets, `,;:=&#` and escaped line breaks (`\n`) at its ends; a run of nothing but those
+stays as it is. So `token=<sha256@…>suffix` becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of
+`foo <sha256@…> bar` becomes `<hmac@…> <sha256@…> <hmac@…>`, and an env value, or what a rule would
+replace (after a label, in the credentials of a URL, as the credential of an `Authorization`
+header), that is nothing but placeholders and those characters is left as it is. An env map an older
+client redacted keeps its placeholders when it is redacted again on arrival, and redacting any
+output again changes nothing. The text around a placeholder that a rule takes is the same as it was
+in 1.0.0, so no more of it is left in clear; it is only no longer one placeholder with the
+placeholder it was next to. After a password or a secret, whose value runs to the end of the line, a
+placeholder in the input is treated as a mask: what follows it is redacted when something is glued
+to it or it has a digit or a double quote in it (`deploy --password=<hmac@…> --retries 3` becomes
+`deploy --password=<hmac@…> <hmac@…>`), and kept with words that have neither
+(`password=<hmac@…> --verbose`). As the quotes of a value go with it, `password: "abc" # note 2`
+becomes `password: <hmac@…> # note 2` and, redacted again, `password: <hmac@…> # <hmac@…>`. A
+placeholder `Redact` puts in place of a declared secret is no mask to the signatures' first pass,
+which sees the line as it is, so with `foo` declared `db_password: foo horse battery staple` loses
+all of its value to one placeholder, as it does with nothing declared. The second pass, after the
+declared secrets are masked, sees their placeholders as any redacting again would: with `note`
+declared `password: "abc" # note` becomes `password: <hmac@…> # <hmac@…>`.
 
 Bitrise uses the slug of a build's workspace as the key: placeholders are stable within a workspace
 and say nothing across workspaces. A slug is not a secret, and that sets the limit of what a
