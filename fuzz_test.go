@@ -1,0 +1,64 @@
+// nolint: testpackage
+package redactor
+
+import "testing"
+
+// FuzzRedactMatchesTheReference holds Redact, RedactBySecretValues and RedactKeyValue to the reference
+// on whatever line, key and secrets the fuzzer comes up with: `go test -fuzz FuzzRedactMatchesTheReference`.
+// On a line with no placeholder in it, it also holds Redact and RedactKeyValue with the secrets
+// declared to leave no part of the line in clear that they do not leave in clear with none declared
+// (hidesAtLeast).
+func FuzzRedactMatchesTheReference(f *testing.F) {
+	f.Add("deploy --api-key=abc123 https://user:pass@example.com", "API_TOKEN", "abc123", "pass")
+	f.Add("Authorization: Bearer abc.def.ghi", "content", "abc", "bc.d")
+	f.Add("aaaa abab", "", "aa", "ab")
+	f.Add("<hmac@12345678>> 8>", "", ">", "8>")
+	f.Add("fix: token: handle expiry of https://ci:pw123@example.com", "RELEASE_NOTES", "", "")
+
+	cfg, err := DefaultConfig()
+	if err != nil {
+		f.Fatal(err)
+	}
+
+	r := mustNew(f, cfg)
+
+	f.Add("db_password: foo horse battery staple", "", "foo", "")
+	f.Add("we say password=hunter2 here", "SCRIPT", "say password=hunter2", "")
+
+	f.Fuzz(func(t *testing.T, line, key, secret1, secret2 string) {
+		session := r.NewSession(WithKey("fuzz"))
+		session.AddSecrets(secret1, secret2)
+
+		got := session.Redact(line)
+		if want := session.refRedact(line); got != want {
+			t.Fatalf("Redact(%q) = %q, the reference gives %q", line, got, want)
+		}
+
+		none, clean := r.NewSession(WithKey("fuzz")), !anyPlaceholder.MatchString(line)
+
+		if part, ok := hidesAtLeast(got, none.Redact(line)); clean && !ok {
+			t.Fatalf("Redact(%q) with %q and %q declared leaves %q in clear", line, secret1, secret2, part)
+		}
+
+		secrets := []string{}
+
+		for _, s := range []string{secret1, secret2} {
+			if s != "" {
+				secrets = append(secrets, s)
+			}
+		}
+
+		if got, want := session.RedactBySecretValues(line), refBySecretValues(secrets, line, session.placeholders); got != want {
+			t.Fatalf("RedactBySecretValues(%q) = %q, the reference gives %q", line, got, want)
+		}
+
+		got = session.RedactKeyValue(key, line)
+		if want := session.refKeyValue(key, line); got != want {
+			t.Fatalf("RedactKeyValue(%q, %q) = %q, the reference gives %q", key, line, got, want)
+		}
+
+		if part, ok := hidesAtLeast(got, none.RedactKeyValue(key, line)); clean && !ok {
+			t.Fatalf("RedactKeyValue(%q, %q) with %q and %q declared leaves %q in clear", key, line, secret1, secret2, part)
+		}
+	})
+}

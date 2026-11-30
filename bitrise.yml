@@ -1,0 +1,68 @@
+---
+format_version: "11"
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: other
+
+meta:
+  bitrise.io:
+    stack: linux-docker-android-22.04
+    machine_type_id: g2.linux.medium
+
+workflows:
+  ci:
+    triggers:
+      pull_request:
+        - target_branch: 'main'
+      push:
+        - branch: 'main'
+    before_run:
+      - _setup
+    steps:
+      - script:
+          title: Run lint checks
+          inputs:
+            - content: |-
+                #!/bin/bash
+                set -euxo pipefail
+                make lint
+      - script:
+          title: Run tests
+          inputs:
+            - content: |-
+                #!/bin/bash
+                set -euxo pipefail
+                make test
+      - script:
+          title: Compare benchmarks with the target branch
+          inputs:
+            - content: |-
+                #!/bin/bash
+                # Report only: speed is what lets every stored line be redacted, so every pull request
+                # shows what it does to it. Runs are interleaved so machine noise hits both sides alike.
+                set -euo pipefail
+                if [ -z "${BITRISE_PULL_REQUEST:-}" ]; then
+                  echo "Not a pull request; nothing to compare with."
+                  exit 0
+                fi
+                base="${BITRISEIO_GIT_BRANCH_DEST:-main}"
+                git fetch --no-tags origin "$base"
+                if ! git cat-file -e "origin/$base:go.mod" 2>/dev/null; then
+                  echo "The target branch has no Go module; nothing to compare with."
+                  exit 0
+                fi
+                git worktree add --detach /tmp/base "origin/$base"
+                for i in 1 2 3 4 5 6; do
+                  (cd /tmp/base && go test -run '^$' -bench . -count=1 . >> /tmp/base.txt)
+                  go test -run '^$' -bench . -count=1 . >> /tmp/head.txt
+                done
+                go run golang.org/x/perf/cmd/benchstat@v0.0.0-20260709024250-82a0b07e230d /tmp/base.txt /tmp/head.txt
+
+  _setup:
+    tools:
+      golang: 1.25.5
+    before_run:
+      - _clone
+
+  _clone:
+    steps:
+      - git-clone: {}
