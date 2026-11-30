@@ -12,6 +12,9 @@ skipSets:
     - '\$\{\{(?:[^}"'']*\}\}[^"''0-9]*)?$'
     # "", an empty value
     - '(?:""|'''')[\s)\]},;]*$'
+    # the password of a URL that is a placeholder already, and the host and path after it, digits
+    # included: x-access-token:<hmac@0a1b2c3d>@github.com/acme/app.git
+    - '<(?:hmac|sha256)@[0-9a-f]{8}>@[^\s"''@]+$'
   # A value something upstream has masked already. Only when nothing is glued to the mask.
   masked:
     # [REDACTED], ****, and after it the other entries of an env dump: BUILD_NUMBER:6810 CI:true

@@ -88,6 +88,10 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"a keyword or a small number", []string{"password: true", "client_secret: null", "DB_PASSWORD=8080", "api_token: undefined"}},
 		{"a CI expression", []string{"password: ${{ secrets.DB_PASSWORD }}", "token: ${{secrets.NPM_TOKEN_2}}", "api_key: ${{ secrets.MAPS_KEY }}"}},
 		{"an empty value", []string{`token=""`, "password: ''", `{"api_key": ""}`}},
+		{"a placeholder as the password of a URL", []string{
+			"https://x-access-token:<sha256@c352f589>@github.com/acme/app.git",
+			"https://gitlab-ci-token:<hmac@c352f589>@gitlab.com/a/b.git",
+		}},
 	},
 	"masked": {
 		{"a mask", []string{

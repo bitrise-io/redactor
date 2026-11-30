@@ -1422,6 +1422,7 @@ func Test_AlreadyRedactedInputIsLeftAsItIs(t *testing.T) {
 			"API_TOKEN":         placeholder,
 			"DB_PASSWORD":       ` "` + placeholder + `" `,
 			"GIT_REPOSITORY":    "https://" + placeholder + "@github.com/acme/app.git",
+			"GIT_CLONE_URL":     "https://x-access-token:" + placeholder + "@github.com/acme/app.git",
 			"APP_DEPLOY_TARGET": placeholder,
 			"SUDO_COMMAND":      "/usr/bin/deploy --token " + placeholder,
 			"content":           "curl -H 'Authorization: " + placeholder + "' https://example.com",
@@ -1436,6 +1437,8 @@ func Test_AlreadyRedactedInputIsLeftAsItIs(t *testing.T) {
 			`{"apiKey":"` + placeholder + `"}`,
 			"Authorization: " + placeholder,
 			"git clone https://" + placeholder + "@github.com/acme/app.git",
+			"git clone https://x-access-token:" + placeholder + "@github.com/acme/app.git dir",
+			"https://gitlab-ci-token:" + placeholder + "@gitlab.com/a/b.git",
 			"token: " + placeholder + ", " + placeholder,
 			"plain text with " + placeholder + " in it",
 		}
