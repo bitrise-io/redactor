@@ -1,0 +1,5 @@
+go test fuzz v1
+string("say password=hunter2(")
+string("0")
+string("say password=hunter2")
+string("0")

@@ -293,25 +293,23 @@ type goldenException struct {
 	covers func(in string, start int) int
 }
 
-// goldenEnvNameListKey is a key that says its value is a list of names of envs: its last word is
-// keys, envs, names, vars or variables after another word, and no word of it names a secret or a key.
+// goldenEnvNameListKey is a key that says its value is a list of names of envs, of a shape build logs
+// showed: DestinationKeys or SourceKeys, or upper-case words, the last of them ENVS, VARS or VARIABLES
+// or ENV and NAMES, of which none names a secret.
 func goldenEnvNameListKey(key string) bool {
-	words := strings.ToLower(regexp.MustCompile(`([a-z0-9])([A-Z])`).ReplaceAllString(key, "${1}_${2}"))
-	last := words[strings.LastIndexByte(words, '_')+1:]
+	if key == "DestinationKeys" || key == "SourceKeys" {
+		return true
+	}
 
-	if last != "keys" && last != "envs" && last != "names" && last != "vars" && last != "variables" || len(last) == len(words) {
+	if !regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|VARS|VARIABLES|ENV_NAMES)$`).MatchString(key) {
 		return false
 	}
 
-	for _, w := range []string{"pass", "pwd", "secret", "token", "credential", "auth", "api", "private", "signing", "access",
-		"crypt", "license", "ssh", "gpg", "pgp", "cert", "cookie", "session", "master", "deploy", "shared", "server",
-		"service", "client", "account", "storage", "jwt", "rsa", "aes", "hmac", "sdk"} {
-		if strings.Contains(words, w) {
-			return false
-		}
-	}
+	lower := strings.ToLower(key)
 
-	return true
+	return !slices.ContainsFunc([]string{"pass", "pwd", "secret", "token", "credential", "auth", "api", "private", "signing",
+		"access", "crypt", "license", "ssh", "gpg", "pgp", "cert", "cookie", "session", "master", "deploy", "shared", "server",
+		"service", "client", "account", "storage", "jwt", "rsa", "aes", "hmac", "sdk"}, func(w string) bool { return strings.Contains(lower, w) })
 }
 
 func anyKey(string) bool { return true }
@@ -338,33 +336,37 @@ func matchAfter(before, kept *regexp.Regexp) func(string, int) int {
 
 const goldenPathChars = `[^\s"'=:,;(\[{<>|]`
 
-// goldenPlaceholder is a placeholder, and goldenForgeHost the host of a forge: bitbucket.org, or one
-// with git in a label of its name.
+// goldenOwner is the owner of a repository, and goldenOwnerBefore what stands before it: a slash
+// after a part of a path or a host, or a colon after a host with a dot in it or an @ before it.
+const (
+	goldenOwner       = `[A-Za-z0-9][A-Za-z0-9_-]*`
+	goldenOwnerBefore = `(?:[A-Za-z0-9_.-]/|@[A-Za-z0-9_.-]+:|(?:^|[^A-Za-z0-9_.-])[A-Za-z0-9_-]*\.[A-Za-z0-9_.-]*:)`
+)
+
+// goldenPlaceholder is a placeholder, and goldenForgePath the path of a forge's URL before a git
+// object.
 const (
 	goldenPlaceholder = `<(?:hmac|sha256)@[0-9a-f]{8}>`
-	goldenForgeHost   = `(?:[A-Za-z0-9-]+\.)*(?:[A-Za-z0-9-]*(?i:git)[A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+|bitbucket\.org)`
 	goldenForgePath   = `(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/`
 )
 
-// goldenNeighbours matches the entries of an env dump after a label with no value, from the start: an
-// upper-case NAME: with nothing, a keyword, a small number, a mask or an absolute path of two parts at
-// least, or a snake_case name: with such a path and a ], then more of those, a snake_case name: with
-// nothing, a keyword, a mask or such a path only before one of them.
+// goldenNeighbours matches the entries of an env dump after a label with no value, from the start: a
+// NAME: with nothing, a keyword or a small number, or a NAME_OF_WORDS: (words of two capitals at least)
+// with a mask or an absolute path of two parts at least, then more of those.
 var goldenNeighbours = func() *regexp.Regexp { //nolint:gochecknoglobals
 	const (
 		keyword = `(?i:true|false|null|yes|no)`
 		number  = `[0-9]{1,4}`
 		mask    = `\[REDACTED\]|\*{3,}`
 		path    = `~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*`
-		snake   = `[a-z]+(?:_[a-z]+)+:`
+		words   = `[A-Z]{2,}(?:_[A-Z]{2,})+:`
 	)
 
-	name := `[A-Z][A-Z0-9_]*:(?:` + keyword + `|` + number + `|` + mask + `|` + path + `\]?)?`
-	first := `[A-Z][A-Z0-9_]{2,}:(?:` + keyword + `|` + number + `|` + mask + `|` + path + `\]?)?`
-	closed := snake + path + `\]`
-	before := snake + `(?:` + keyword + `|` + mask + `|` + path + `\]?)?`
+	plain := `(?:` + words + `(?:` + mask + `|` + path + `\]?))`
+	name := `(?:[A-Z][A-Z0-9_]*:(?:` + keyword + `|` + number + `)?|` + plain + `)`
+	first := `(?:[A-Z][A-Z0-9_]{2,}:(?:` + keyword + `|` + number + `)?|` + plain + `)`
 
-	re := regexp.MustCompile(`^((?:` + first + `|` + closed + `)(?:\s+(?:` + before + `\s+)*(?:` + name + `|` + closed + `))*)(?:\s|$)`)
+	re := regexp.MustCompile(`^(` + first + `(?:\s+` + name + `)*)(?:\s|$)`)
 	re.Longest()
 
 	return re
@@ -384,36 +386,140 @@ func envDumpNeighbours(in string, start int) int {
 	return 0
 }
 
-// afterDotDirectory covers the rest of an absolute path after a dot directory: from start, after
-// /. and the path before it, path characters up to a slash at least.
+// afterDotDirectory covers the rest of an absolute path after a dot directory, as far as base64
+// characters go from start, after /. and the path before it, when it has a slash and is plain words:
+// each part letters and digits between hyphens, underscores or tildes that does not look random
+// (looksRandom), and of those words none with three runs of digits in the name, or in another part
+// longer than 16.
 func afterDotDirectory(in string, start int) int {
-	before := regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/` + goldenPathChars + `*/\.` + goldenPathChars + `*$`)
+	// The path starts after a space or a delimiter, with / (not //) or ~/.
+	const (
+		delimiter = "[\\x00-\\x20\"'`=:,;(\\[{<>|]"
+		pathChar  = "[^\\x00-\\x20\"'`=:,;(\\[{<>|]"
+		firstChar = "[^/\\x00-\\x20\"'`=:,;(\\[{<>|]"
+	)
+
+	before := regexp.MustCompile(`(?:^|` + delimiter + `)~?(?:/|/` + firstChar + pathChar + `*/)\.$`)
 	if !before.MatchString(in[:start]) {
 		return 0
 	}
 
-	n := len(regexp.MustCompile(`^` + goldenPathChars + `+`).FindString(in[start:]))
-	dot := strings.LastIndex(in[:start], "/.")
-
-	if !strings.Contains(in[dot+2:start+n], "/") {
+	rest := regexp.MustCompile(`^[A-Za-z0-9+/_-]+`).FindString(in[start:])
+	if !strings.Contains(rest, "/") {
 		return 0
 	}
 
-	return n
+	digits := regexp.MustCompile(`[0-9]+`)
+
+	for i, part := range strings.Split(rest, "/") {
+		if part == "" {
+			continue
+		}
+
+		if looksRandom(part) {
+			return 0
+		}
+
+		for _, word := range regexp.MustCompile(`[-_~]`).Split(part, -1) {
+			if word == "" || strings.Contains(word, "+") || len(digits.FindAllString(word, -1)) >= 3 && (i == 0 || len(word) > 16) {
+				return 0
+			}
+		}
+	}
+
+	return len(rest)
 }
 
-// goldenURLPassword matches a URL's user name, its password that is a placeholder, and the host, port
-// and path after it, with placeholders in the path: group 1 is what follows the password.
-var goldenURLPassword = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*:` + goldenPlaceholder + //nolint:gochecknoglobals
-	`(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:/(?:[^\s"'@?#<]|` + goldenPlaceholder + `)*)?)`)
+// goldenURLPassword matches a URL's user name, its password that is a placeholder, and the host and
+// port after it before a slash: group 1 is the host and port. goldenURLPathPart matches a part of the
+// path after it: a placeholder, or a run of letters, digits and . _ ~ - (group 1).
+var (
+	goldenURLPassword = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*:` + goldenPlaceholder + //nolint:gochecknoglobals
+		`(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?)/`)
+	goldenURLPathPart = regexp.MustCompile(`^/(?:` + goldenPlaceholder + `|([A-Za-z0-9._~-]+))`) //nolint:gochecknoglobals
+)
+
+// goldenPlainURLWord reports whether a part of the path after a URL's placeholder password is kept:
+// shorter than 32, with fewer than three runs of digits, and between its dots letters and digits
+// joined by - _ or ~.
+func goldenPlainURLWord(part string) bool {
+	if len(part) >= 32 || len(regexp.MustCompile(`[0-9]+`).FindAllString(part, -1)) >= 3 {
+		return false
+	}
+
+	word := regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_~][A-Za-z0-9]+)*$`)
+	for piece := range strings.SplitSeq(part, ".") {
+		if !word.MatchString(piece) {
+			return false
+		}
+	}
+
+	return true
+}
 
 // urlHostAndPath covers, from start in what follows a URL's password that is a placeholder, the rest
-// of the host and the path (goldenURLPassword).
+// of the host and port and the first two parts of the path, each a placeholder or a plain word
+// (goldenPlainURLWord), when one at least is.
 func urlHostAndPath(in string, start int) int {
 	for _, m := range goldenURLPassword.FindAllStringSubmatchIndex(in, -1) {
-		if m[2] <= start && start < m[3] {
-			return m[3] - start
+		host, end := m[2], m[3]
+
+		parts := 0
+		for ; parts < 2; parts++ {
+			part := goldenURLPathPart.FindStringSubmatchIndex(in[end:])
+			if part == nil || part[2] >= 0 && !goldenPlainURLWord(in[end+part[2]:end+part[3]]) {
+				break
+			}
+
+			end += part[1]
 		}
+
+		if parts > 0 && host <= start && start < end {
+			return end - start
+		}
+	}
+
+	return 0
+}
+
+// goldenForgeHost reports whether host is a forge's: github.com, gitlab.com or bitbucket.org or a
+// host under one, or a host of three labels at least whose first is git, gitlab, github, gitea or forgejo and that does
+// not start with one of those three and a dot.
+func goldenForgeHost(host string) bool {
+	host = strings.ToLower(host)
+
+	if regexp.MustCompile(`(?:^|\.)(?:github\.com|gitlab\.com|bitbucket\.org)$`).MatchString(host) {
+		return true
+	}
+
+	if regexp.MustCompile(`^(?:github\.com|gitlab\.com|bitbucket\.org)\.`).MatchString(host) {
+		return false
+	}
+
+	return regexp.MustCompile(`^(?:git|gitlab|github|gitea|forgejo)(?:\.[a-z0-9-]+){2,}$`).MatchString(host)
+}
+
+// gitObjectOfAForge covers a git object from start that a forge's URL names before it.
+func gitObjectOfAForge(in string, start int) int {
+	// Any URL that runs to start may name it, not only the first.
+	url := regexp.MustCompile(`^//(?:[^/@\s]*@)?([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)(?::[0-9]+)?` + goldenForgePath +
+		`(?:[0-9a-f]{7,64}\.\.\.?)?$`)
+	forge := false
+
+	for i := range start {
+		if m := url.FindStringSubmatch(in[i:start]); m != nil && goldenForgeHost(m[1]) {
+			forge = true
+
+			break
+		}
+	}
+
+	if !forge {
+		return 0
+	}
+
+	if m := regexp.MustCompile(`^([0-9a-f]{7,64})(?:$|[^0-9a-f])`).FindStringSubmatch(in[start:]); m != nil {
+		return len(m[1])
 	}
 
 	return 0
@@ -425,7 +531,7 @@ func forgeURLFromItsHost(in string, start int) int {
 	host := regexp.MustCompile(`//(?:[^/@\s]*@)?([A-Za-z0-9.-]*\.)$`).FindStringSubmatch(in[:start])
 	tail := regexp.MustCompile(`^([A-Za-z0-9-]+)((?::[0-9]+)?` + goldenForgePath + `[0-9a-f]{7,64})(?:$|[^0-9a-f])`).FindStringSubmatch(in[start:])
 
-	if host == nil || tail == nil || !regexp.MustCompile(`^`+goldenForgeHost+`$`).MatchString(host[1]+tail[1]) {
+	if host == nil || tail == nil || !goldenForgeHost(host[1]+tail[1]) {
 		return 0
 	}
 
@@ -443,18 +549,17 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 	{"a file name in an absolute path up to its extension", anyKey, matchAfter(
 		regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/`+goldenPathChars+`*\.$`),
 		regexp.MustCompile(`^([A-Za-z0-9+_-]+\.[A-Za-z]{1,16})(?:$|[\s"'=:,;()\[\]{}<>|])`))},
-	{"a git object a forge URL names", anyKey, matchAfter(
-		regexp.MustCompile(`//(?:[^/@\s]*@)?`+goldenForgeHost+`(?::[0-9]+)?`+goldenForgePath+`(?:[0-9a-f]{7,64}\.\.\.?)?$`),
-		regexp.MustCompile(`^([0-9a-f]{7,64})(?:$|[^0-9a-f])`))},
+	{"a git object a forge URL names", anyKey, gitObjectOfAForge},
 	// 1.0.0 took the words of the path with the object where one of them was no word to it (-).
 	{"a forge URL that names a git object", anyKey, forgeURLFromItsHost},
 	// The owner before the name is kept with it; 1.0.0 took an owner that is a word, or the slash
-	// before the name, with the name.
-	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:][A-Za-z0-9_-]+/$`),
+	// before the name, with the name. An owner starts with a letter or a digit, after a slash with a
+	// part of a path before it or after the colon of a host (goldenOwnerBefore).
+	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(goldenOwnerBefore+goldenOwner+`/$`),
 		regexp.MustCompile(`^([^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
-	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:]$`),
-		regexp.MustCompile(`^((?:[A-Za-z][A-Za-z0-9_-]*/)+[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
-	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:][A-Za-z0-9_-]+$`),
+	{"the owner and the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(goldenOwnerBefore+`$`),
+		regexp.MustCompile(`^((?:`+goldenOwner+`/)+[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
+	{"the slash and the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(goldenOwnerBefore+goldenOwner+`$`),
 		regexp.MustCompile(`^(/[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
 	{"a path to a file after an Authorization label", nil, matchAfter(regexp.MustCompile(`(?i)authorization[^A-Za-z0-9]*$`),
 		regexp.MustCompile(`^((?:~|\.{0,2}/)[A-Za-z0-9._/-]*\.[A-Za-z]{1,10})(?:$|[\s"'])`))},
@@ -476,7 +581,7 @@ func TestRedactsAtLeastWhatVersion1Did(t *testing.T) {
 	require.NoError(t, err)
 
 	r := mustNew(t, cfg)
-	used := map[string]int{}
+	used := make([]int, len(goldenExceptions))
 	records := goldenRecords(t)
 	found := map[string]bool{}
 	checked := 0
@@ -515,8 +620,10 @@ func TestRedactsAtLeastWhatVersion1Did(t *testing.T) {
 		if left, why, ok := keepsWhatVersion1Removed(in, rec.Spans, got); !ok {
 			t.Errorf("%s %s %q %q: 1.0.0 made %q, now %q, which leaves %q", in.Src, in.Mode, in.Key, in.In,
 				version1Output(in.In, rec.Spans), got, left)
-		} else if why != "" {
-			used[why]++
+		} else {
+			for _, e := range why {
+				used[e]++
+			}
 		}
 	}
 
@@ -526,25 +633,27 @@ func TestRedactsAtLeastWhatVersion1Did(t *testing.T) {
 		}
 	}
 
-	for _, e := range goldenExceptions {
-		if used[e.why] == 0 {
-			t.Errorf("no input of the golden corpus needs the exception for %s", e.why)
+	// Each exception is counted by its place in the list, so two with the same text are counted apart.
+	for i, e := range goldenExceptions {
+		if used[i] == 0 {
+			t.Errorf("no input of the golden corpus needs exception %d, for %s", i, e.why)
 		}
 	}
 
-	t.Logf("%d inputs; kept by exception: %v", checked, used)
+	t.Logf("%d inputs; kept by exception, in order: %v", checked, used)
 }
 
 // keepsWhatVersion1Removed returns the first stretch of the input that the spans of 1.0.0 removed
-// and the 1.0.1 output got leaves in clear, and not ok, or the exception that allowed what it left.
-// It is not ok either when the output is not the input with placeholders in place of some of it.
-func keepsWhatVersion1Removed(in goldenInput, spans []goldenSpan, got string) (string, string, bool) {
+// and the 1.0.1 output got leaves in clear, and not ok, or the exceptions (their places in
+// goldenExceptions) that allowed what it left, each once. It is not ok either when the output is not
+// the input with placeholders in place of some of it.
+func keepsWhatVersion1Removed(in goldenInput, spans []goldenSpan, got string) (string, []int, bool) {
 	removed, okOld := removedBytes(in.In, spans)
 	forward, okForward := alignOutput(in.In, got, false)
 	backward, okBackward := alignOutput(in.In, got, true)
 
 	if !okOld || !okForward || !okBackward {
-		return "output not aligned with the input", "", false
+		return "output not aligned with the input", nil, false
 	}
 
 	// Kept text that stands more than once in the input may be the one or the other: both have to
@@ -554,12 +663,16 @@ func keepsWhatVersion1Removed(in goldenInput, spans []goldenSpan, got string) (s
 		return left, why, ok
 	}
 
-	return keptOfRemoved(in, removed, backward)
+	left, more, ok := keptOfRemoved(in, removed, backward)
+	why = append(why, more...)
+	slices.Sort(why)
+
+	return left, slices.Compact(why), ok
 }
 
 // keptOfRemoved is keepsWhatVersion1Removed for the output aligned as gotPieces.
-func keptOfRemoved(in goldenInput, removed []bool, gotPieces []outputPiece) (string, string, bool) {
-	why := ""
+func keptOfRemoved(in goldenInput, removed []bool, gotPieces []outputPiece) (string, []int, bool) {
+	var why []int
 
 	for i, p := range gotPieces {
 		if p.placeholder {
@@ -578,11 +691,13 @@ func keptOfRemoved(in goldenInput, removed []bool, gotPieces []outputPiece) (str
 
 			if !keptByDesign(gotPieces, i, start, end) {
 				e := exceptionFor(in, start, end)
-				if e == "" {
-					return in.In[start:end], "", false
+				if e < 0 {
+					return in.In[start:end], nil, false
 				}
 
-				why = e
+				if !slices.Contains(why, e) {
+					why = append(why, e)
+				}
 			}
 
 			start = end
@@ -592,19 +707,20 @@ func keptOfRemoved(in goldenInput, removed []bool, gotPieces []outputPiece) (str
 	return "", why, true
 }
 
-// exceptionFor returns the exception that covers the input from start to end, or "".
-func exceptionFor(in goldenInput, start, end int) string {
-	for _, e := range goldenExceptions {
+// exceptionFor returns the place in goldenExceptions of the first exception that covers the input
+// from start to end, or -1.
+func exceptionFor(in goldenInput, start, end int) int {
+	for i, e := range goldenExceptions {
 		if e.envKey != nil && (in.Mode != "kv" || !e.envKey(in.Key)) {
 			continue
 		}
 
 		if e.covers(in.In, start) >= end-start {
-			return e.why
+			return i
 		}
 	}
 
-	return ""
+	return -1
 }
 
 // Kept text that stands twice in the input is checked where it stands first and where it stands

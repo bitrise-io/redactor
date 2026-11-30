@@ -266,7 +266,7 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
-		if keep := len(refURLPassword.FindString(found)); keep > 0 && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
+		if keep := refURLKeep(found); keep > 0 && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
 			if !told {
 				end = len(found)
 			}
@@ -290,13 +290,68 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 
 var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
 
+// refOnlyPlaceholders matches a value of placeholders and spaces alone.
+var refOnlyPlaceholders = regexp.MustCompile(`^\s*(?:<(?:hmac|sha256)@[0-9a-f]{8}>\s*)+$`)
+
 // refURLPassword matches the start of a match that is the end of a URL's user name, a placeholder for
-// its password and the host, port and path after it, placeholders in the path included, and
-// refURLUser the start of the user name before the match.
+// its password and the host and port after it, before a slash, refURLPathPart a part of the path
+// after it, a placeholder or a run of URL characters, and refURLUser the start of the user name
+// before the match.
 var (
-	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?(?:/(?:<(?:hmac|sha256)@[0-9a-f]{8}>|[^\s"'@?#<])*)?`)
+	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?/`)
+	refURLPathPart = regexp.MustCompile(`^/(?:<(?:hmac|sha256)@[0-9a-f]{8}>|([-A-Za-z0-9._~]+))`)
 	refURLUser     = regexp.MustCompile(`//[-A-Za-z0-9._~%+]*$`)
+	refDigits      = regexp.MustCompile(`[0-9]+`)
+	refWord        = regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_~][A-Za-z0-9]+)*$`)
 )
+
+// refURLKeep is how much of found stays when it starts with a URL's placeholder password: the user
+// name's end, the password, the host and port, and up to two parts of the path, each a placeholder or
+// a word shorter than 32 with fewer than three runs of digits and letters and digits between its
+// dots, hyphens, underscores and tildes; 0 when no
+// part of the path stays.
+func refURLKeep(found string) int {
+	keep := len(refURLPassword.FindString(found))
+	if keep == 0 {
+		return 0
+	}
+
+	keep--
+	host := keep
+
+	for range 2 {
+		m := refURLPathPart.FindStringSubmatchIndex(found[keep:])
+		if m == nil {
+			break
+		}
+
+		if m[2] >= 0 && !refPlainWord(found[keep+m[2]:keep+m[3]]) {
+			break
+		}
+
+		keep += m[1]
+	}
+
+	if keep == host {
+		return 0
+	}
+
+	return keep
+}
+
+func refPlainWord(word string) bool {
+	if len(word) >= 32 || len(refDigits.FindAllString(word, -1)) >= 3 {
+		return false
+	}
+
+	for piece := range strings.SplitSeq(word, ".") {
+		if !refWord.MatchString(piece) {
+			return false
+		}
+	}
+
+	return true
+}
 
 // refURLTail are the edits for what a rule takes after a URL's placeholder password with its host and
 // path, the tail at offset: placeholders around the placeholders in it, or one for all of it.
@@ -321,6 +376,30 @@ var (
 	refSeparatorsOnly     = regexp.MustCompile("^(?:\\\\[nrt]|[,;:=&#\\\\ \\t\\r\\n\\v\\f\"'`()\\[\\]{}])*$")
 )
 
+// refTrailingDelimiter matches one delimiter at the end of a stretch, as refTrailingDelimiters
+// matches them all.
+var refTrailingDelimiter = regexp.MustCompile("(?:\\\\*([\"'`])([,;]?)|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])$")
+
+// refTrimTrailing is core without the delimiters at its end, but for a quote that closes one opened
+// in what is left, which stays, as does what is before a comma or a semicolon after it.
+func refTrimTrailing(core string) string {
+	for {
+		m := refTrailingDelimiter.FindStringSubmatchIndex(core)
+		if m == nil || m[0] == m[1] {
+			return core
+		}
+
+		if m[2] >= 0 {
+			quote := core[m[2]:m[3]]
+			if kept := core[:m[3]]; strings.Count(kept, quote)%2 == 0 {
+				return kept
+			}
+		}
+
+		core = core[:m[0]]
+	}
+}
+
 // refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
 // of part, which stands at offset: each stretch between two of them, or before the first or after the
 // last, without delimiters at its ends, when anything is left and it is not separators alone between
@@ -331,8 +410,7 @@ func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
 	stretch := func(start, end int, between bool) {
 		text := part[start:end]
 		lead := len(refLeadingDelimiters.FindString(text))
-		core := text[lead:]
-		core = core[:len(core)-len(refTrailingDelimiters.FindString(core))]
+		core := refTrimTrailing(text[lead:])
 
 		if core == "" || between && refSeparatorsOnly.MatchString(core) {
 			return
@@ -527,7 +605,7 @@ func (s *Session) refKeyValue(key, value string) string {
 		return masked
 	case !exempt && s.r.refBySignatures(key, "", "<named>", s.placeholders) == "<named>":
 		return s.r.refBySignatures(key, value, refWholeValue(value, s.placeholders), s.placeholders)
-	case alreadyRedacted.MatchString(masked):
+	case len(runs) > 0 && refOnlyPlaceholders.MatchString(masked):
 		return masked
 	case exempt:
 		return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, nil))
@@ -553,16 +631,14 @@ func (s *Session) refKeyValue(key, value string) string {
 var (
 	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
 	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
-	refEnvNameListKey = regexp.MustCompile(`(?i)[A-Za-z0-9]_(?:keys|envs|names|vars|variables)$`)
+	refEnvNameListKey = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys|[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES))$`)
 	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk`)
 )
 
 const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
 
 func refEnvNames(key, value string) bool {
-	named := refCamel.ReplaceAllString(key, "${1}_${2}")
-
-	return refEnvNameListKey.MatchString(named) && !refSecretWord.MatchString(named) && refEnvNameList.MatchString(strings.TrimSpace(value))
+	return refEnvNameListKey.MatchString(key) && !refSecretWord.MatchString(key) && refEnvNameList.MatchString(strings.TrimSpace(value))
 }
 
 func (s *Session) refRedact(str string) string {
@@ -763,7 +839,7 @@ var signatureExamples = map[string][]string{ //nolint:gochecknoglobals
 	"Labelled password":                      {"password=abc", "x.secret: abc", `"client_secret":"abc"`},
 	"SonarQube token":                        {"sonar.login=" + rep("0123456789", 4), "SONAR_TOKEN: " + rep("ab12", 10)},
 	"Tailscale key":                          {"tskey-auth-kAbC12CNTRL-" + rep("aB3dE6gH", 4), "tskey-api-kAbC12CNTRL-" + rep("aB3dE6gH", 4)},
-	"LaunchDarkly key":                       {"sdk-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "api-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "mob-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"},
+	"LaunchDarkly key":                       {"sdk-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "api-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "mob-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"},
 	"Stripe webhook secret":                  {"whsec_" + rep("aB3dE6gH", 4)},
 	"Grafana token":                          {"glsa_" + rep("aB3dE6gH", 4) + "_1a2b3c4d", "glc_" + rep("aB3dE6gH", 6)},
 	"New Relic key":                          {"NRAK-" + rep("AB3DE6GH", 3) + "ABC", "NRII-" + rep("aB3dE6gH", 4)},

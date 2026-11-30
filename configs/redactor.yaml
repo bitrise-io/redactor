@@ -20,13 +20,13 @@ skipSets:
     - '["'']?<[A-Za-z_ -]+>["'']?[\s)\]},;]*$'
   # The next entries of an env dump, where this one has no value: `TOKEN: BUILD_STATUS:0 CI:true`.
   neighbour:
-    # NAME: with nothing, a keyword, a small number, a mask or an absolute path of two parts at least,
-    # or a snake_case_name: with such a path that closes the dump (run_root_dir:/ci/work]), then as
-    # many as come of those and of snake_case names with nothing, a keyword, a mask or such a path
-    # before one of them: REGISTRY_TOKEN:[REDACTED], TOOL_PATHS:/opt/a/bin:/opt/b/bin. A snake_case_name:
-    # with anything else may be a password (hunter_two:, ab_cd:true), and so may a lower-case word
-    # without an underscore. Digits only in the number and the path.
-    - '(?:[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4}|\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?)?|[a-z]+(?:_[a-z]+)+:~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\])(?:\s+(?:[a-z]+(?:_[a-z]+)+:(?:(?i:true|false|null|yes|no)|\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?)?\s+)*(?:[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4}|\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?)?|[a-z]+(?:_[a-z]+)+:~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]))*\s*$'
+    # NAME: with nothing, a keyword or a small number, or a NAME_OF_WORDS: (words of two letters at
+    # least, no digit) with a mask or an absolute path of two parts at least, as often as it comes:
+    # TOKEN: BUILD_STATUS:0 CI:true, TOKEN: REGISTRY_TOKEN:[REDACTED], TOOL_PATHS:/opt/a/bin:/opt/b/bin.
+    # Any other name with a mask or a path may be a password (HUNTER2PASS:/x/y, SECRET_X:****), and
+    # so may a lower-case word and a snake_case_name: (hunter_two:/x/y]). Digits only in the number
+    # and the path.
+    - '(?:[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?|[A-Z]{2,}(?:_[A-Z]{2,})+:(?:\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?))(?:\s+(?:[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?|[A-Z]{2,}(?:_[A-Z]{2,})+:(?:\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?)))*\s*$'
   # Source code that compilers quote in their diagnostics. An alternative that runs to the end of the
   # line gives up at a string literal or a digit, which may be a secret or a part of one.
   code:

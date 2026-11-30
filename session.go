@@ -139,8 +139,10 @@ func (s *Session) RedactKeyValue(key, value string) string {
 		return s.r.redactBySignatures(key, value, wholeValue(value, s.placeholders), s.placeholders)
 	}
 
-	// A value that is all declared secrets is their placeholders.
-	if len(runs) > 0 && alreadyRedacted.MatchString(masked) {
+	// A value that is all declared secrets, and spaces, is their placeholders. Anything else next to
+	// them goes through the passes, as a rule may take it with what it took of a secret
+	// (say password=hunter2( with say password=hunter2 declared).
+	if len(runs) > 0 && onlyPlaceholders.MatchString(masked) {
 		return masked
 	}
 

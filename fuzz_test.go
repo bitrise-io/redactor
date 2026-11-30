@@ -86,9 +86,21 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 // that is redacted, as in 1.0.0: password: <hmac@…> # note 2.
 var maskedWithMore = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret)[^\n]*<(?:hmac|sha256)@[0-9a-f]{8}>[ \t]+[^\n]*[0-9"]`) //nolint:gochecknoglobals
 
-// redactsOnce fails when the redacted line changes when redacted again, unless it is maskedWithMore.
+// blockedUserInfo matches the start of a URL whose user info holds a character that ends it for the
+// URL credentials rule (/ ? # " ' < >, placeholders left out). Another rule may hash that character
+// first (://&key=#&@, ://&key=/&@), and the placeholder it becomes no longer ends the user info, which is redacted
+// again, as in 1.0.0.
+var blockedUserInfo = regexp.MustCompile(`://[^/\s?#"'<>]*[/?#"'<>]\S*@`) //nolint:gochecknoglobals
+
+// redactsOnce fails when the redacted line changes when redacted again, unless it is maskedWithMore;
+// in a line with a blockedUserInfo the URLs are broken up first.
 func redactsOnce(t *testing.T, session *Session, line string) {
 	t.Helper()
+
+	// The rest of such a line is still checked, with no URL in it to take again.
+	if blockedUserInfo.MatchString(anyPlaceholder.ReplaceAllString(line, "P")) {
+		line = strings.ReplaceAll(line, "://", ":/ /")
+	}
 
 	if once := session.Redact(line); !maskedWithMore.MatchString(once) && session.Redact(once) != once {
 		t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))

@@ -89,11 +89,11 @@ var (
 	// gitPathBefore matches the part of a URL that a git object follows, as on GitHub and GitLab: the
 	// host of a forge, an owner and a repository, groups between them on GitLab, then /commit/<sha>,
 	// /blob/<sha>/README.md or /compare/<sha>...<sha>. After it only an object stays.
-	gitPathBefore = regexp.MustCompile(`//(?:[^/@\s]*@)?` + forgeHost + `(?::[0-9]+)?` +
+	gitPathBefore = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?` +
 		`(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
 	// forgeURLBefore matches a URL of a forge up to the end of a token in it, where a - between two
 	// slashes is no part of a path to judge (/-/commit/ on GitLab).
-	forgeURLBefore = regexp.MustCompile(`//(?:[^/@\s]*@)?` + forgeHost + `(?::[0-9]+)?/\S*$`)
+	forgeURLBefore = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?/\S*$`)
 	gitObjectName  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 )
 
@@ -101,9 +101,54 @@ var (
 // off, to the end of the string.
 var publicBlock = regexp.MustCompile(`(?s)-----BEGIN (?:CERTIFICATE|PUBLIC KEY|RSA PUBLIC KEY|SSH2 PUBLIC KEY).*?(?:-----END [A-Z0-9 ]+-----|\z)`)
 
-// forgeHost matches the host of a forge: bitbucket.org, or one with git in a label of its name
-// (github.com, gitlab.com, git.example.com).
-const forgeHost = `(?:[A-Za-z0-9-]+\.)*(?:[A-Za-z0-9-]*(?i:git)[A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+|bitbucket\.org)`
+// urlHost matches the host of a URL, in a group of its own, for isForgeHost to judge.
+const urlHost = `([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)`
+
+// isForgeHost reports whether host is the host of a forge: a public one (github.com, gitlab.com,
+// bitbucket.org) or a host under one (api.github.com), or one a company runs itself, whose first label is git, gitlab, github, gitea or
+// forgejo before a domain of two labels at least that is no public forge's host with more after it
+// (github.com.example.io). Any other host, legit.example.com too, is none.
+func isForgeHost(host string) bool {
+	host = strings.ToLower(host)
+
+	for _, public := range []string{"github.com", "gitlab.com", "bitbucket.org"} {
+		switch {
+		case host == public, strings.HasSuffix(host, "."+public):
+			return true
+		case strings.HasPrefix(host, public+"."):
+			return false
+		}
+	}
+
+	first, domain, _ := strings.Cut(host, ".")
+
+	switch first {
+	case "git", "gitlab", "github", "gitea", "forgejo":
+		return strings.Contains(domain, ".")
+	}
+
+	return false
+}
+
+// forgeURLAt reports whether re, which starts at two slashes and has the host of a URL in its first
+// group, matches s from one of its // with the host of a forge: an earlier URL in s does not hide a
+// later one (https://ci.example.com/?to=https://gitlab.com/…).
+func forgeURLAt(re *regexp.Regexp, s string) bool {
+	for i := strings.Index(s, "//"); i >= 0; {
+		if m := re.FindStringSubmatch(s[i:]); m != nil && isForgeHost(m[1]) {
+			return true
+		}
+
+		next := strings.Index(s[i+1:], "//")
+		if next < 0 {
+			break
+		}
+
+		i += 1 + next
+	}
+
+	return false
+}
 
 // labelWindow is how far back a hash label is looked for, and gitPathWindow the URL before a git
 // object, which may have another one in it (/compare/<sha>...).
@@ -133,14 +178,15 @@ func randomAt(value string, start, end int) bool {
 // gitObjectInURL reports whether the token value[start:end] is a git object that a forge URL names
 // (gitPathBefore).
 func gitObjectInURL(value string, start, end int) bool {
-	return gitObjectName.MatchString(value[start:end]) && gitPathBefore.MatchString(value[max(0, start-gitPathWindow):start])
+	return gitObjectName.MatchString(value[start:end]) && forgeURLAt(gitPathBefore, value[max(0, start-gitPathWindow):start])
 }
 
 // inAbsolutePath reports whether the token value[start:end] is a part of an absolute path that holds
-// no secret: the rest of the path after a dot directory whose name does not look random
-// (/Users/ci/.cache/<hash>/Build), or the end of a file name after a dot in it, up to its extension
-// (/x/name26.2-<hash>.statcache, /x/.name-<hash>.json). Any other part of a path is judged as a token,
-// a dot file's name without an extension too, as is the rest of a URL, which begins with two slashes.
+// no secret: the rest of the path after a dot directory, all of it plain words (plainDirectory), as
+// in /Users/ci/.bitrise/cache/xcode-dd/da5d0fa3c274ad09/Build, or the end of a file name after a dot
+// in it, up to its extension (/x/name26.2-<hash>.statcache, /x/.name-<hash>.json). Any other part of
+// a path is judged as a token, a dot file's name without an extension too, as is the rest of a URL,
+// which begins with two slashes.
 func inAbsolutePath(value string, start, end int) bool {
 	if start < 2 || value[start-1] != '.' {
 		return false
@@ -158,10 +204,43 @@ func inAbsolutePath(value string, start, end int) bool {
 
 	slash := strings.IndexByte(value[start:end], '/')
 	if value[start-2] == '/' && slash >= 0 {
-		return !looksRandom(value[start : start+slash])
+		return plainDirectory(value[start:end])
 	}
 
 	return slash < 0 && fileExtension.MatchString(value[end:])
+}
+
+// maxPlainID is how long a word between the hyphens or underscores of a part of a path after a dot
+// directory may be with minDigitRuns runs of digits or more: the 16 hexadecimal digits Xcode names a
+// derived data directory by.
+const maxPlainID = 16
+
+// plainPart matches a part of a path of letters and digits, words between hyphens, underscores or
+// tildes: xcode-dd, DerivedSources, 67B8B120-57C2-487B-BDD5-76B154A0AA9D.
+var plainPart = regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_~][A-Za-z0-9]+)*$`)
+
+// plainDirectory reports whether the token after the dot of a dot directory, its name and the parts
+// of the path after it, is plain words (plainPart) that do not look random: in the name no word has
+// minDigitRuns runs of digits, in the other parts none longer than maxPlainID. A random name of a
+// directory, or a random part after it, is judged with the token.
+func plainDirectory(token string) bool {
+	for i, part := range strings.Split(token, "/") {
+		if part == "" {
+			continue
+		}
+
+		if !plainPart.MatchString(part) || looksRandom(part) {
+			return false
+		}
+
+		for _, word := range strings.FieldsFunc(part, func(r rune) bool { return r == '-' || r == '_' || r == '~' }) {
+			if tally(word).digitRuns >= minDigitRuns && (i == 0 || len(word) > maxPlainID) {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // fileExtension matches the extension that ends a file name: a dot and letters, then the end of the
@@ -275,8 +354,10 @@ func tokenSpans(value string, start, end int) []span {
 }
 
 // repositoryOwner reports whether the last part of the token value[start:end], after its last slash,
-// has an owner before it: letters, digits, underscores and hyphens after a slash or a colon, as in
-// github.com/acme/<name> and git@github.com:acme/<name>. A host (github.com/<name>) is no owner.
+// has an owner before it: a letter or a digit, then letters, digits, underscores and hyphens, after a slash with a part of a
+// path or a host before it, or after the colon of a host (ownerAfter), as in github.com/acme/<name>,
+// x/acme/<name> and git@github.com:acme/<name>. A host (github.com/<name>) is no owner, and neither
+// is a word after a label (key:acme/<name>) or at the start of a path (/acme/<name>).
 func repositoryOwner(value string, start, end int) bool {
 	slash := strings.LastIndexByte(value[start:end], '/')
 	if slash < 0 {
@@ -290,7 +371,32 @@ func repositoryOwner(value string, start, end int) bool {
 		from--
 	}
 
-	return from < ownerEnd && from > 0 && (value[from-1] == '/' || value[from-1] == ':')
+	return from < ownerEnd && from > 0 && isAlphanumeric(value[from]) && ownerAfter(value, from-1)
+}
+
+func isAlphanumeric(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// ownerAfter reports whether the slash or the colon at value[at] may stand before an owner: a slash
+// after a part of a path or a host, a colon after a host with a dot in it or an @ before it
+// (git@github.com:, git@forge:).
+func ownerAfter(value string, at int) bool {
+	from := at
+	for from > 0 && (isOwnerChar(value[from-1]) || value[from-1] == '.') {
+		from--
+	}
+
+	switch {
+	case from == at:
+		return false
+	case value[at] == '/':
+		return true
+	case value[at] == ':':
+		return strings.Contains(value[from:at], ".") || from > 0 && value[from-1] == '@'
+	}
+
+	return false
 }
 
 func isOwnerChar(c byte) bool {
@@ -351,7 +457,7 @@ func pathParts(value string, start, end int) ([]span, pathShape, bool) {
 		}
 
 		switch {
-		case to == from, value[from:to] == "-" && forgeURLBefore.MatchString(value[max(0, start-gitPathWindow):end]):
+		case to == from, value[from:to] == "-" && forgeURLAt(forgeURLBefore, value[max(0, start-gitPathWindow):end]):
 		case randomAt(value, from, to):
 			parts = append(parts, span{start: from, end: to})
 		case pathWord.MatchString(value[from:to]):

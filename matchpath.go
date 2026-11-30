@@ -127,6 +127,9 @@ const placeholderPattern = `<(?:hmac|sha256)@[0-9a-f]{8}>`
 var alreadyRedacted = regexp.MustCompile(`^(?i:(?:bearer|basic|token|digest|negotiate|ntlm|oauth)\s+)?` +
 	`[\s"'\\\[\]{}(),;]*(?:` + placeholderPattern + `[\s"'\\\[\]{}(),;]*)+$`)
 
+// onlyPlaceholders matches text that is placeholders and spaces alone.
+var onlyPlaceholders = regexp.MustCompile(`^\s*(?:` + placeholderPattern + `\s*)+$`)
+
 // userName matches the user name in front of the password of a URL.
 var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
 
@@ -134,28 +137,100 @@ var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
 var anyPlaceholder = regexp.MustCompile(placeholderPattern)
 
 // urlPassword matches the start of a match that is the end of the user name of a URL, its password,
-// which is a placeholder already, and the host, port and path after it, placeholders in the path
-// included: token:<hmac@…>@github.com/acme/app.git. urlUserBefore matches what stands before the
-// match then, the start of the user name after two slashes: https://x-access-. That much of the match
-// is left as it is, as a rule took a word of the user name for its label; a query or a fragment after
-// it is redacted.
+// which is a placeholder already, and the host and port after it, when a path follows them:
+// token:<hmac@…>@github.com/acme/app.git. urlUserBefore matches what stands before the match then,
+// the start of the user name after two slashes: https://x-access-. That much of the match is left as
+// it is, as a rule took a word of the user name for its label, with the first parts of the path
+// (urlPathEnd); the rest of the path, a query or a fragment after it is redacted. Without a path, or
+// a first part of it to keep, what follows the @ may be the rest of the password, and is redacted.
 var (
 	urlPassword = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:` + placeholderPattern +
-		`@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:/(?:[^\s"'@?#<]|` + placeholderPattern + `)*)?`)
-	urlUserBefore = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*$`)
+		`@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?/`)
+	urlUserBefore      = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*$`)
+	placeholderAtStart = regexp.MustCompile(`^` + placeholderPattern)
 )
 
 // urlUserWindow is how far back the start of a URL's user name is looked for.
 const urlUserWindow = 256
 
+// maxURLPathParts is how many parts of the path after a URL's placeholder password stay: an owner
+// and a repository (acme/app.git). Further parts may hold a token, as a webhook's do.
+const maxURLPathParts = 2
+
 // urlPasswordEnd returns how long the start of the match s[start:end] is that is a URL's placeholder
-// password with its host and path (urlPassword), or 0.
+// password with its host, port and the first parts of its path (urlPassword, urlPathEnd), or 0.
 func urlPasswordEnd(s string, start, end int) int {
 	if !strings.Contains(s[start:end], ">@") || !urlUserBefore.MatchString(s[max(0, start-urlUserWindow):start]) {
 		return 0
 	}
 
-	return len(urlPassword.FindString(s[start:end]))
+	host := len(urlPassword.FindString(s[start:end]))
+	if host == 0 {
+		return 0
+	}
+
+	// Without a part of the path, what stays would end with the host, which another pass would not
+	// know for one.
+	path := urlPathEnd(s[start+host-1 : end])
+	if path == 0 {
+		return 0
+	}
+
+	return host - 1 + path
+}
+
+// urlPathEnd returns how long the start of path is that stays after a URL's placeholder password: up
+// to maxURLPathParts parts of it, each a placeholder or a plain word (urlPathWord), up to the first
+// that is neither or what follows it in the part.
+func urlPathEnd(path string) int {
+	at := 0
+
+	for range maxURLPathParts {
+		if at >= len(path) || path[at] != '/' {
+			break
+		}
+
+		n := len(placeholderAtStart.FindString(path[at+1:]))
+		if n == 0 {
+			n = urlPathWord(path[at+1:])
+		}
+
+		if n == 0 {
+			break
+		}
+
+		at += 1 + n
+	}
+
+	return at
+}
+
+// urlPathWord returns how long the plain word is that s starts with, or 0: letters, digits and . _ ~ -
+// up to anything else (a slash, %, \, :), shorter than minHexSecret, with fewer than minDigitRuns
+// runs of digits, and letters and digits between its dots, hyphens and underscores (plainPart), as
+// acme, BitriseIO, app.git and ios-app are.
+func urlPathWord(s string) int {
+	n := 0
+	for n < len(s) && isURLPathChar(s[n]) {
+		n++
+	}
+
+	word := s[:n]
+	if n == 0 || n >= minHexSecret || tally(word).digitRuns >= minDigitRuns {
+		return 0
+	}
+
+	for piece := range strings.SplitSeq(word, ".") {
+		if !plainPart.MatchString(piece) {
+			return 0
+		}
+	}
+
+	return n
+}
+
+func isURLPathChar(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("._~-", c) >= 0
 }
 
 // keepURLPassword appends what the match found becomes when its first keep bytes are a URL's
@@ -220,7 +295,9 @@ func delimiterBefore(s string) int {
 }
 
 // withoutDelimiters returns where part[start:end] begins and ends without the delimiters at its ends,
-// and a comma or a semicolon after a closing quote or bracket among them.
+// and a comma or a semicolon after a closing quote or bracket among them. A quote at the end that
+// closes one opened within what is left stays with it (0"0" of 0"0""'0), or what follows would pair
+// with its opening quote the next time.
 func withoutDelimiters(part string, start, end int) (int, int) {
 	for from := start; start < end; {
 		if n := delimiterAfter(part[start:end]); n > 0 {
@@ -233,9 +310,9 @@ func withoutDelimiters(part string, start, end int) (int, int) {
 	}
 
 	for start < end {
-		if n := delimiterBefore(part[start:end]); n > 0 {
+		if n := delimiterBefore(part[start:end]); n > 0 && !closesQuote(part[start:end]) {
 			end -= n
-		} else if end-2 >= start && listAfter(part[end-2], part[end-1]) {
+		} else if n == 0 && end-2 >= start && listAfter(part[end-2], part[end-1]) {
 			end--
 		} else {
 			break
@@ -243,6 +320,14 @@ func withoutDelimiters(part string, start, end int) (int, int) {
 	}
 
 	return start, end
+}
+
+// closesQuote reports whether s ends in a quote that it has an even number of: one that closes a
+// quote opened in s.
+func closesQuote(s string) bool {
+	q := s[len(s)-1]
+
+	return isQuote(q) && strings.Count(s, string(q))%2 == 0
 }
 
 // listAfter reports whether c, after prev, separates the entries of a list: a comma or a semicolon

@@ -101,7 +101,8 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"the next entries of an env dump", []string{
 			"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true", "STORE_PASSWORD: BUILD_STATUS:0 CI:true",
 			"RELAY_SERVICE_API_KEY: TOOL_HOME:/opt/tool/share/default", "DEPLOY_TOKEN: REGISTRY_PUSH_TOKEN:[REDACTED]",
-			"deploy_ssh_private_key: run_root_dir:/ci/work]", "STORE_PASSWORD: OTHER_NAME:/a/b is_verbose:true CI:true",
+			"DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED] DOCKER_LOGIN_USER:[REDACTED] E2E_TESTING:true",
+			"STORE_PASSWORD: OTHER_NAME:/a/b CI:true",
 		}},
 	},
 	"code": {
