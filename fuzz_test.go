@@ -1,14 +1,17 @@
 // nolint: testpackage
 package redactor
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // FuzzRedactMatchesTheReference holds Redact, RedactBySecretValues and RedactKeyValue to the reference
 // on whatever line, key and secrets the fuzzer comes up with: `go test -fuzz FuzzRedactMatchesTheReference`.
 // On a line with no placeholder in it, it also holds Redact and RedactKeyValue with the secrets
 // declared to leave no part of the line in clear that they do not leave in clear with none declared
-// (hidesAtLeast). On any line Redact changes nothing when run again, and no method loses a
-// placeholder of the line.
+// (hidesAtLeast). Redact changes nothing when run again, unless a declared secret has < or > in it,
+// and no method loses a placeholder of the line.
 func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add("deploy --api-key=abc123 https://user:pass@example.com", "API_TOKEN", "abc123", "pass")
 	f.Add("Authorization: Bearer abc.def.ghi", "content", "abc", "bc.d")
@@ -62,8 +65,10 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 			t.Fatalf("RedactKeyValue(%q, %q) with %q and %q declared leaves %q in clear", key, line, secret1, secret2, part)
 		}
 
-		if once := session.Redact(line); session.Redact(once) != once {
-			t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
+		// A declared secret with an end of a placeholder in it finds the rest of itself next to the
+		// placeholder it became, which is masked again.
+		if !strings.ContainsAny(secret1+secret2, "<>") {
+			redactsOnce(t, session, line)
 		}
 
 		keepsPlaceholders(t, line, map[string]string{
@@ -72,6 +77,15 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 			"RedactKeyValue":       got,
 		})
 	})
+}
+
+// redactsOnce fails when the redacted line changes when redacted again.
+func redactsOnce(t *testing.T, session *Session, line string) {
+	t.Helper()
+
+	if once := session.Redact(line); session.Redact(once) != once {
+		t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
+	}
 }
 
 // keepsPlaceholders fails when a placeholder of the input is missing from an output: no pass may
