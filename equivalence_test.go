@@ -26,9 +26,13 @@ import (
 //
 // The reference checks how signatures are run, not what is decided around them. It calls the
 // production code for these, so a mistake in one of them is in both and no test here finds it:
-// keepsWhole and alreadyRedacted (whether a match or a value is placeholders already), redactRandom
-// (what looks random in an env value), isExemptEnv, isCommandEnv, secretReference, shellVarRef,
-// namesASetting, decodeBase64 and the placeholder itself. Their own tests are in redactor_test.go.
+// keepsWhole and alreadyRedacted (whether a match or a value is placeholders already), randomSpans
+// (what looks random in an env value, with the paths, git objects and repository names it keeps),
+// isPlainEnv, isCommandEnv, secretReference, shellVarRef, namesASetting, decodeBase64 and the
+// placeholder itself. Their own tests are in redactor_test.go, and the golden corpus of 1.0.0
+// (TestRedactsAtLeastWhatVersion1Did) holds randomSpans to what 1.0.0 took. What decides that a
+// mask or a list of env names is exempt, how the text around a placeholder is split and that a URL's
+// placeholder password keeps its host are written here again.
 
 var refBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]{20,}={0,2}`)
 
@@ -262,6 +266,10 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
+		if refURLPassword.MatchString(found) && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
+			continue
+		}
+
 		if told && refPlaceholder.MatchString(found[start:end]) {
 			edits = append(edits, refAroundPlaceholders(found[start:end], m[0]+start, p)...)
 
@@ -276,27 +284,37 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 
 var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
 
-// refLeadingSeparators and refTrailingSeparators match what may stand between two placeholders with
-// nothing to redact in it, at the start and at the end of a stretch: spaces, quotes, brackets, list
-// and map punctuation, and an escaped line break or tab.
+// refURLPassword matches a match that is the end of a URL's user name, a placeholder for its password
+// and the host, port and path after it, and refURLUser the start of the user name before the match.
 var (
-	refLeadingSeparators  = regexp.MustCompile("^(?:\\\\[nrt]|[ \\t\\r\\n\\v\\f\"'`\\\\()\\[\\]{},;:=&#])*")
-	refTrailingSeparators = regexp.MustCompile("(?:\\\\[nrt]|[ \\t\\r\\n\\v\\f\"'`\\\\()\\[\\]{},;:=&#])*$")
+	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?(?:[/?#][^\s"'@]*)?$`)
+	refURLUser     = regexp.MustCompile(`//[-A-Za-z0-9._~%+]*$`)
+)
+
+// refLeadingDelimiters and refTrailingDelimiters match what is left out of a stretch next to a
+// placeholder at its start and at its end: spaces, quotes (escaped ones too), brackets, and a comma or
+// a semicolon right after a closing quote or bracket. refSeparatorsOnly matches a stretch between two
+// placeholders that is kept whole: list and map punctuation, escaped line breaks and delimiters.
+var (
+	refLeadingDelimiters  = regexp.MustCompile("^(?:\\\\*[\"'`][,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])*")
+	refTrailingDelimiters = regexp.MustCompile("(?:\\\\*[\"'`][,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])*$")
+	refSeparatorsOnly     = regexp.MustCompile("^(?:\\\\[nrt]|[,;:=&#\\\\ \\t\\r\\n\\v\\f\"'`()\\[\\]{}])*$")
 )
 
 // refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
 // of part, which stands at offset: each stretch between two of them, or before the first or after the
-// last, without separators at its ends, when anything is left.
+// last, without delimiters at its ends, when anything is left and it is not separators alone between
+// two placeholders.
 func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
 	var edits []refEdit
 
-	stretch := func(start, end int) {
+	stretch := func(start, end int, between bool) {
 		text := part[start:end]
-		lead := len(refLeadingSeparators.FindString(text))
+		lead := len(refLeadingDelimiters.FindString(text))
 		core := text[lead:]
-		core = core[:len(core)-len(refTrailingSeparators.FindString(core))]
+		core = core[:len(core)-len(refTrailingDelimiters.FindString(core))]
 
-		if core == "" {
+		if core == "" || between && refSeparatorsOnly.MatchString(core) {
 			return
 		}
 
@@ -304,12 +322,12 @@ func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
 	}
 
 	last := 0
-	for _, loc := range refPlaceholder.FindAllStringIndex(part, -1) {
-		stretch(last, loc[0])
+	for i, loc := range refPlaceholder.FindAllStringIndex(part, -1) {
+		stretch(last, loc[0], i > 0)
 		last = loc[1]
 	}
 
-	stretch(last, len(part))
+	stretch(last, len(part), false)
 
 	return edits
 }
@@ -482,7 +500,7 @@ func (s *Session) refKeyValue(key, value string) string {
 	key = strings.TrimSpace(key)
 	runs := refJoin(refSecretRuns(secrets, value))
 	masked := refMask(value, runs, s.placeholders)
-	exempt := isExemptEnv(key, masked)
+	exempt := isPlainEnv(key, masked) || refMaskedValue.MatchString(strings.TrimSpace(masked)) || refEnvNames(key, masked)
 
 	switch {
 	case alreadyRedacted.MatchString(value), secretReference.MatchString(value) && secretReference.MatchString(masked):
@@ -507,6 +525,24 @@ func (s *Session) refKeyValue(key, value string) string {
 	}
 
 	return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, random))
+}
+
+// refMaskedValue matches a value masked upstream, and refEnvNameList and refEnvNameListKey a list of
+// names of envs and a key that says its value is one, which refSecretWord says it is not when it
+// names a secret.
+var (
+	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
+	refEnvNameListKey = regexp.MustCompile(`(?i)(?:^|_)(?:keys|envs|names|vars|variables)$`)
+	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session`)
+)
+
+const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
+
+func refEnvNames(key, value string) bool {
+	named := refCamel.ReplaceAllString(key, "${1}_${2}")
+
+	return refEnvNameListKey.MatchString(named) && !refSecretWord.MatchString(named) && refEnvNameList.MatchString(strings.TrimSpace(value))
 }
 
 func (s *Session) refRedact(str string) string {

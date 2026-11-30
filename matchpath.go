@@ -133,39 +133,113 @@ var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
 // anyPlaceholder matches a placeholder, in which a declared secret is not looked for.
 var anyPlaceholder = regexp.MustCompile(placeholderPattern)
 
-// isSeparator reports whether c may stand between two placeholders without anything to redact in it:
-// a space, a quote, a bracket, or what separates the entries of a list or a map.
-func isSeparator(c byte) bool {
-	return strings.IndexByte(" \t\r\n\v\f\"'`\\()[]{},;:=&#", c) >= 0
+// urlPassword matches a match that is the end of the user name of a URL, its password, which is a
+// placeholder already, and the host, port and path after it: token:<hmac@…>@github.com/acme/app.git,
+// and urlUserBefore what stands before the match then, the start of the user name after two slashes:
+// https://x-access-. Such a match is left as it is: a rule took a word of the user name for its label.
+var (
+	urlPassword = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:` + placeholderPattern +
+		`@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:[/?#][^\s"'@]*)?$`)
+	urlUserBefore = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*$`)
+)
+
+// urlUserWindow is how far back the start of a URL's user name is looked for.
+const urlUserWindow = 256
+
+// isURLPassword reports whether the match s[start:end] is a URL's placeholder password with its host
+// (urlPassword).
+func isURLPassword(s string, start, end int) bool {
+	return strings.Contains(s[start:end], ">@") && urlPassword.MatchString(s[start:end]) &&
+		urlUserBefore.MatchString(s[max(0, start-urlUserWindow):start])
 }
 
-// escapedSeparator reports whether s begins with a line break or a tab written as an escape, as in a
-// string of JSON: \n, \r, \t.
-func escapedSeparator(s string) bool {
-	return len(s) >= 2 && s[0] == '\\' && (s[1] == 'n' || s[1] == 'r' || s[1] == 't')
+// isDelimiter reports whether c, at an end of the text next to a placeholder, delimits it rather
+// than being a part of a secret: a space, a quote or a bracket.
+func isDelimiter(c byte) bool {
+	return strings.IndexByte(" \t\r\n\v\f\"'`()[]{}", c) >= 0
 }
 
-// separatorAfter and separatorBefore return how long the separator s begins or ends with is, or 0.
-func separatorAfter(s string) int {
+func isQuote(c byte) bool { return c == '"' || c == '\'' || c == '`' }
+
+// delimiterAfter and delimiterBefore return how long the delimiter s begins or ends with is, or 0: a
+// space, a bracket, or a quote with the backslashes that escape it (\", as JSON in a string has it).
+func delimiterAfter(s string) int {
+	n := 0
+	for n < len(s) && s[n] == '\\' {
+		n++
+	}
+
 	switch {
-	case escapedSeparator(s):
-		return 2
-	case s != "" && isSeparator(s[0]):
+	case n < len(s) && isQuote(s[n]):
+		return n + 1
+	case n == 0 && s != "" && isDelimiter(s[0]):
 		return 1
 	}
 
 	return 0
 }
 
-func separatorBefore(s string) int {
-	switch {
-	case len(s) >= 2 && escapedSeparator(s[len(s)-2:]):
-		return 2
-	case s != "" && isSeparator(s[len(s)-1]):
-		return 1
+func delimiterBefore(s string) int {
+	if s == "" || !isDelimiter(s[len(s)-1]) {
+		return 0
 	}
 
-	return 0
+	n := 1
+	for isQuote(s[len(s)-1]) && n < len(s) && s[len(s)-1-n] == '\\' {
+		n++
+	}
+
+	return n
+}
+
+// withoutDelimiters returns where part[start:end] begins and ends without the delimiters at its ends,
+// and a comma or a semicolon after a closing quote or bracket among them.
+func withoutDelimiters(part string, start, end int) (int, int) {
+	for from := start; start < end; {
+		if n := delimiterAfter(part[start:end]); n > 0 {
+			start += n
+		} else if start > from && listAfter(part[start-1], part[start]) {
+			start++
+		} else {
+			break
+		}
+	}
+
+	for start < end {
+		if n := delimiterBefore(part[start:end]); n > 0 {
+			end -= n
+		} else if end-2 >= start && listAfter(part[end-2], part[end-1]) {
+			end--
+		} else {
+			break
+		}
+	}
+
+	return start, end
+}
+
+// listAfter reports whether c, after prev, separates the entries of a list: a comma or a semicolon
+// after a closing quote or bracket, as in "<hmac@…>", "abc".
+func listAfter(prev, c byte) bool {
+	return (c == ',' || c == ';') && (isQuote(prev) || prev == ')' || prev == ']' || prev == '}')
+}
+
+// onlySeparators reports whether s holds nothing but what separates the entries of a list, a map or
+// lines (, ; : = & # \ and the escapes \n, \r and \t) and delimiters.
+func onlySeparators(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) && (s[i+1] == 'n' || s[i+1] == 'r' || s[i+1] == 't') {
+			i++
+
+			continue
+		}
+
+		if !isDelimiter(s[i]) && strings.IndexByte(",;:=&#\\", s[i]) < 0 {
+			return false
+		}
+	}
+
+	return true
 }
 
 func hasPlaceholderMarker(s string) bool {
@@ -174,8 +248,10 @@ func hasPlaceholderMarker(s string) bool {
 
 // aroundPlaceholders returns, for a part a rule redacts that has placeholders in it, the runs of it to
 // put a placeholder of their own in place of: between and around the placeholders, each run without
-// the separators at its ends, and none that is separators alone. A placeholder is never part of one,
-// so that redacting again changes no placeholder. It is not ok when part has no placeholder.
+// the delimiters at its ends (withoutDelimiters). Between two placeholders a run of separators alone
+// (onlySeparators) is kept too; before the first or after the last one they may be the start or the
+// end of a secret, and are redacted. A placeholder is never part of a run, so that redacting again
+// changes no placeholder. It is not ok when part has no placeholder.
 func aroundPlaceholders(part string) ([]span, bool) {
 	if !hasPlaceholderMarker(part) {
 		return nil, false
@@ -188,27 +264,20 @@ func aroundPlaceholders(part string) ([]span, bool) {
 
 	var runs []span
 
-	add := func(start, end int) {
-		for n := separatorAfter(part[start:end]); n > 0; n = separatorAfter(part[start:end]) {
-			start += n
-		}
-
-		for n := separatorBefore(part[start:end]); n > 0; n = separatorBefore(part[start:end]) {
-			end -= n
-		}
-
-		if start < end {
+	add := func(start, end int, between bool) {
+		start, end = withoutDelimiters(part, start, end)
+		if start < end && (!between || !onlySeparators(part[start:end])) {
 			runs = append(runs, span{start: start, end: end})
 		}
 	}
 
 	from := 0
-	for _, f := range found {
-		add(from, f[0])
+	for i, f := range found {
+		add(from, f[0], i > 0)
 		from = f[1]
 	}
 
-	add(from, len(part))
+	add(from, len(part), false)
 
 	return runs, true
 }
@@ -522,6 +591,12 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 		b = append(b, s[last:m[0]]...)
 		last = m[1]
 
+		if isURLPassword(s, m[0], m[1]) {
+			b = append(b, found...)
+
+			continue
+		}
+
 		out, start, end, copies := sig.replaceFound(found, p)
 		if runs, ok := aroundPlaceholders(found[start:end]); ok && out != found && !copies {
 			b = append(b, found[:start]...)
@@ -592,6 +667,9 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 // leavesInOnePass reports whether the match m of s, with its groups, is to be left as it is.
 func (sig *Signature) leavesInOnePass(s string, m []int) bool {
 	found := s[m[0]:m[1]]
+	if isURLPassword(s, m[0], m[1]) {
+		return true
+	}
 
 	// Group 1 is taken as it was from the match alone: its length from the match start, and empty
 	// when it did not take part.

@@ -92,18 +92,26 @@ Other behaviour worth knowing:
   that begins with a Gradle verb (`password: testPassword`, `password: checkMate`), and after a
   token, a key or a credential a Gradle task word behind a colon (`credentials: admin:test`).
 - **A value that is already masked is left alone**: `[REDACTED]`, `****`, `<unset>`, when nothing
-  is glued to it. So is the entry of an env dump that follows a label with no value of its own:
-  `DEPLOY_TOKEN: BUILD_STATUS:0`, `ssh_rsa_private_key: working_dir:/bitrise/src`,
-  `API_KEY: NIX_PROFILES:/nix/profiles`, `DEPLOY_TOKEN: DOCKER_TOKEN:[REDACTED]`. After a password or a secret, which take the rest of the line, a mask is left
+  is glued to it. So is the entry of an env dump that follows a label with no value of its own: an
+  upper-case `NAME:` with nothing, a keyword, a number of up to four digits, a mask or an absolute
+  path of two parts or more after it (`DEPLOY_TOKEN: BUILD_STATUS:0`,
+  `API_KEY: TOOL_PROFILES:/opt/tool/profiles`, `DEPLOY_TOKEN: DOCKER_TOKEN:[REDACTED]`), or a
+  lower-case name with an underscore in it and nothing, a keyword, a mask or such a path after it
+  (`ssh_rsa_private_key: working_dir:/bitrise/src`). A lower-case word without an underscore is
+  taken for a value (`password: letmein:1234`). After a password or a secret, which take the rest of the line, a mask is left
   when what follows it has no digit and no double quote in it, or is the rest of an env dump
   (`PASSWORD:[REDACTED] BUILD_NUMBER:6810 CI:true`); `<unset>` when nothing follows it.
-- **A provider token is not taken from inside a longer string.** The GitHub, GitLab, npm, Hugging
-  Face and Bitrise (`bitpat_…`) tokens are taken when what stands before their prefix is not a
-  letter, a digit or one of `_~+/-`, so a prefix that stands by chance in a compilation cache key of
-  Xcode (`0~7yPI…hf_…==`) is kept; one after `=`, `:`, a space or a quote is taken. A Hugging Face
-  token is `hf_` and 34 letters and digits. One that follows a slash is taken in the credentials of a
-  URL (`https://ghp_…@github.com`) and kept anywhere else.
-- **A path to a file after an `Authorization` label is kept** (`grep -F -- authorization= /root/.bazelrc`).
+- **A provider token is not taken when a letter or a digit is glued to its prefix.** The GitHub,
+  GitLab, npm, Hugging Face and Bitrise (`bitpat_…`) tokens are not taken when a letter or a digit
+  stands right before their prefix, so a prefix that stands by chance inside a compilation cache key
+  of Xcode (`0~7yPI…hf_…==`) is kept. The letter or digit that ends an escape does not count: after
+  `\n` of JSON, an ANSI colour code (`\x1b[32m`) or a URL-encoded character (`%3D`) a token is
+  taken, as it is after anything else (a slash, `+`, `_`, a space, a quote). A Hugging Face token is
+  `hf_` and 30 letters and digits or more, as in 1.0.0.
+- **A path to a file after an `Authorization` label is kept**: one that starts with `/`, `~/`, `./`
+  or `../`, has a directory named by a word in it (`~` counts), and ends in a file name with letters
+  after its dot (`grep -F -- authorization= /root/.bazelrc`, `~/.netrc`). `./secret.token` and
+  `/Zx9Qk2mP.aB3dE5` are as short as a token and are taken.
 - **A value that is a shell variable reference is left alone.** `--token "$TOKEN"`,
   `Authorization: Bearer $TOKEN` and `--token $(cat token.txt)` hold no secret and are kept readable.
   So is a literal password that looks like a reference (`--password $Up3rSecret`). In single
@@ -140,15 +148,20 @@ Other behaviour worth knowing:
   `release`, `current`, `before` or `after` (`MERGE_BASE`, `SENTRY_RELEASE`) keeps a value that is
   nothing but a commit hash, 40 or 64 hexadecimal digits, and no other. A key that says its value
   is encoded (`…_BASE64`, `…_B64`) names no hash, whatever else is in it: `BUILD_CERTIFICATE_BASE64`
-  holds a private key. A UUID is never taken for a secret, nor is an absolute path: a word that
-  starts with one slash or with `~/`, all of it, the parts after a dot in it included
-  (`/Users/ci/.cache/<hash>/Build`, `iphonesimulator26.2-<hash>.sdkstatcache`). Nor is a git object
-  in a URL after `/commit/`, `/commits/`, `/tree/`, `/blob/`, `/compare/` or `/releases/tag/`, nor
-  the name of a repository right before `.git` (`github.com/acme/<hash>.git`,
-  `git@github.com:acme/<hash>.git`); credentials, declared secrets and token shapes in such a URL
-  are taken as anywhere else. In a relative path or the tail of a URL with two slashes or more, when it begins with a word and
+  holds a private key. A UUID is never taken for a secret, nor is a word that starts with one slash
+  or with `~/` (an absolute path), nor in such a path the rest of it after a dot directory
+  (`/Users/ci/.cache/<hash>/Build`) or the end of a file name after a dot in it, up to an extension
+  of letters (`simdevice19.4-<hash>.statcache`); after any other dot a part is judged as any token
+  (`/api/v1.0/hooks/<random>` loses `0/hooks/<random>`). Nor is a git object that a forge URL names,
+  a host, an owner and a repository before `/commit/`, `/commits/`, `/tree/`, `/blob/`, `/compare/`
+  or `/releases/tag/` (`https://github.com/acme/app/commit/<sha>`), nor the name of a repository
+  right before `.git` (`github.com/acme/<hash>.git`, `git@github.com:acme/<hash>.git`); the rest of
+  what 1.0.0 took of such a token is still taken (`https://h.example.<hmac@…>/repo.git`), and
+  credentials, declared secrets and token shapes in such a URL are taken as anywhere else. In a relative path or the tail of a URL with two slashes or more, when it begins with a word and
   its other parts are words, two at least, only the parts that look random on their own are replaced
-  (`https://github.com/org/repo/releases/download/v1/<hmac@…>`), and none when none does; a base64 blob, which begins with
+  (`https://github.com/org/repo/releases/download/v1/<hmac@…>`); when none does, one that looks
+  random as a whole is replaced whole, unless the only part that would look random is such a git
+  object; a base64 blob, which begins with
   what looks random, is replaced whole, even with a few letters between two of its slashes. So a commit hash under a
   key that does not say what it is gets redacted, and a random token shorter than these lengths
   does not. The exception to the encoded keys is one that names a digest too
@@ -170,10 +183,14 @@ Other behaviour worth knowing:
   value that is a switch (`true`, `false`, `yes`, `no`, `on`, `off`, `none`, `null`, `nil`); a
   number of up to four digits (`BUILD_NUMBER=4521`, `MAX_TOKENS=4096` and `LINT_PASS=1` are kept, and
   so is a four-digit PIN such as `STORE_PASSWORD=1234`; `KEYSTORE_PASSWORD=123456` is replaced); a
-  value something upstream has masked (`[REDACTED]`, `****`, `<unset>`); a value that is the names
-  of other envs, each of upper-case words joined by underscores with digits only at the end of a word
-  (`DestinationKeys=SECRETS_GENERATOR_WORK_DIR`, `A_B, C_D`), which a random string in one letter
-  case is not; the commit messages and release notes Bitrise puts in a
+  value something upstream has masked (`[REDACTED]`, `****`, and `<unset>`, `<empty>`, `<none>`,
+  `<null>`, `<redacted>`, `<hidden>`, `<masked>`, `<not set>`, `<secret>`; any other word in angle
+  brackets may be a password); the names of other envs, upper-case words joined by underscores with
+  digits only at the end of a word (`DestinationKeys=OTHER_ENV_NAME`, `COPY_ENVS=A_B, C_D`), under a
+  key whose last word is `keys`, `envs`, `names`, `vars` or `variables` and that has none of `pass`,
+  `pwd`, `secret`, `token`, `credential`, `auth`, `api`, `private`, `signing`, `access`, `crypt`,
+  `license`, `ssh`, `gpg`, `pgp`, `cert`, `cookie`, `session` in it (`API_KEYS=FIRST_NAME` and
+  `DB_PASSWORD=SUPER_SECRET_2024` are replaced); the commit messages and release notes Bitrise puts in a
   build's environment (`BITRISE_GIT_MESSAGE`, `BITRISE_GIT_COMMIT_MESSAGES`,
   `GIT_CLONE_COMMIT_MESSAGE_SUBJECT`, `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`); a few keys
   whose names only look secret (`ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, `SSH_AUTH_SOCK`,
@@ -221,21 +238,29 @@ thousands of them.
 A placeholder in the input, `<hmac@…>` of any key or `<sha256@…>` of earlier versions, is never
 removed, changed or hashed again: not by a signature, a name rule, base64, the random look or a
 declared secret. Where a rule would replace a placeholder together with other text, the placeholder
-stays as it is and every run of that other text gets a placeholder of its own, without the spaces,
-quotes, brackets, `,;:=&#` and escaped line breaks (`\n`) at its ends; a run of nothing but those
-stays as it is. So `token=<sha256@…>suffix` becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of
-`foo <sha256@…> bar` becomes `<hmac@…> <sha256@…> <hmac@…>`, and an env value, or what a rule would
-replace (after a label, in the credentials of a URL, as the credential of an `Authorization`
-header), that is nothing but placeholders and those characters is left as it is. An env map an older
-client redacted keeps its placeholders when it is redacted again on arrival, and redacting any
-output again changes nothing. The text around a placeholder that a rule takes is the same as it was
-in 1.0.0, so no more of it is left in clear; it is only no longer one placeholder with the
-placeholder it was next to. After a password or a secret, whose value runs to the end of the line, a
+stays as it is and every run of that other text gets a placeholder of its own. Left out of a run are
+the spaces, quotes (escaped ones, `\"`, too) and brackets at its ends, and a comma or a semicolon
+right after a closing quote or bracket; between two placeholders a run of nothing but those,
+`,;:=&#`, backslashes and escaped line breaks (`\n`) is left too. Anything else is redacted, `#=`,
+`:` or `\n` after the last placeholder included, as they may be part of a password
+(`password=<sha256@…>\nasty` becomes `password=<sha256@…><hmac@…>`). So `token=<sha256@…>suffix`
+becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of `foo <sha256@…> bar` becomes
+`<hmac@…> <sha256@…> <hmac@…>`, a `SIGNING_KEY` of `"<sha256@…>", "abc"` becomes
+`"<sha256@…>", "<hmac@…>"`, and an env value, or what a rule would replace (after a label, in the
+credentials of a URL, as the credential of an `Authorization` header), that is nothing but
+placeholders and spaces, quotes, brackets, backslashes, `,` and `;` is left as it is. An env map an older client
+redacted keeps its placeholders when it is redacted again on arrival, and redacting any output again
+changes nothing. The text around a placeholder that a rule takes is the same as it was in 1.0.0; of
+it only the characters above are left in clear, and the rest is no longer one placeholder with the
+placeholder it was next to. One more match is left as it is: the end of a URL's user name, its
+password when that is a placeholder already, and the host and path after it, after two slashes
+(`https://x-access-token:<hmac@…>@github.com/acme/app.git`), which a token label in the user name
+would otherwise take with the host and path. After a password or a secret, whose value runs to the end of the line, a
 placeholder in the input is treated as a mask: what follows it is redacted when something is glued
 to it or it has a digit or a double quote in it (`deploy --password=<hmac@…> --retries 3` becomes
 `deploy --password=<hmac@…> <hmac@…>`), and kept with words that have neither
 (`password=<hmac@…> --verbose`). As the quotes of a value go with it, `password: "abc" # note 2`
-becomes `password: <hmac@…> # note 2` and, redacted again, `password: <hmac@…> # <hmac@…>`. A
+becomes `password: <hmac@…> # note 2` and, redacted again, `password: <hmac@…> <hmac@…>`. A
 placeholder `Redact` puts in place of a declared secret is no mask to the signatures' first pass,
 which sees the line as it is, so with `foo` declared `db_password: foo horse battery staple` loses
 all of its value to one placeholder, as it does with nothing declared. The second pass, after the
@@ -497,10 +522,10 @@ takes the config apart one rule and one entry at a time and fails for a piece no
 - An env key no name rule matches although it usually holds a secret: `PRIVATE_P12`,
   `SIGNING_PEM`, `KEYSTORE` on its own. Its value is only redacted when it looks random or has a
   shape; declare it.
-- An env value of upper-case words joined by underscores under a secret-like key is taken for the
-  names of other envs and kept (`API_TOKEN=CORRECT_HORSE_BATTERY`). So is an absolute path, with
-  whatever random part it has, and the entry of an env dump after a label without a value
-  (`token: deploy_key:/hunter2`).
+- An env value of upper-case words joined by underscores under a key such as `DestinationKeys` is
+  taken for the names of other envs and kept, even if it is a password. So is the rest of an
+  absolute path after a dot directory, with whatever random part it has, and the entry of an env
+  dump after a label without a value when it looks like one (`token: deploy_key:/opt/hunter2`).
 - A random string under a key that has a word for a hash or an id among its words
   (`APP_VERSION_UNLOCK`, `USER_ID_SEED`).
 - In an exempt env (`RELEASE_NOTES`, a `*_CACHE_KEY`) a secret with no shape and no label, such as

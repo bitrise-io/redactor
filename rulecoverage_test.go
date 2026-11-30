@@ -88,10 +88,6 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"a keyword or a small number", []string{"password: true", "client_secret: null", "DB_PASSWORD=8080", "api_token: undefined"}},
 		{"a CI expression", []string{"password: ${{ secrets.DB_PASSWORD }}", "token: ${{secrets.NPM_TOKEN_2}}", "api_key: ${{ secrets.MAPS_KEY }}"}},
 		{"an empty value", []string{`token=""`, "password: ''", `{"api_key": ""}`}},
-		{"a placeholder as the password of a URL", []string{
-			"https://x-access-token:<sha256@c352f589>@github.com/acme/app.git",
-			"https://gitlab-ci-token:<hmac@c352f589>@gitlab.com/a/b.git",
-		}},
 	},
 	"masked": {
 		{"a mask", []string{
@@ -104,8 +100,8 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 	"neighbour": {
 		{"the next entries of an env dump", []string{
 			"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true", "STORE_PASSWORD: BUILD_STATUS:0 CI:true",
-			"LITELLM_API_KEY: NIX_PROFILES:/nix/var/nix/profiles/default", "DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED]",
-			"ssh_rsa_private_key: working_dir:/bitrise/src", "ssh_rsa_private_key: timestamps:true",
+			"MODEL_PROXY_API_KEY: TOOL_PROFILES:/opt/tool/profiles/default", "DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED]",
+			"ssh_rsa_private_key: working_dir:/bitrise/src", "ssh_rsa_private_key: is_debug:true",
 		}},
 	},
 	"code": {

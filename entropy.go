@@ -86,9 +86,11 @@ var (
 	commitLabelBefore = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?i:base|release|current|before|after)|[a-z0-9](?:Base|Release|Current|Before|After))` +
 		`["']?\s*[:=]\s*["']?$`)
 	hashLabelAtStart = regexp.MustCompile(`(?i)^(?:sha(?:1|256|384|512)|md5)-`)
-	// gitPathBefore matches the part of a URL that a git object follows, as on GitHub and GitLab:
-	// /commit/<sha>, /blob/<sha>/README.md, /compare/<sha>...<sha>. After it only an object stays.
-	gitPathBefore = regexp.MustCompile(`/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
+	// gitPathBefore matches the part of a URL that a git object follows, as on GitHub and GitLab: a
+	// host, an owner and a repository, groups between them on GitLab, then /commit/<sha>,
+	// /blob/<sha>/README.md or /compare/<sha>...<sha>. After it only an object stays.
+	gitPathBefore = regexp.MustCompile(`//(?:[^/@\s]*@)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]+)?` +
+		`(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
 	gitObjectName = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 )
 
@@ -96,43 +98,67 @@ var (
 // off, to the end of the string.
 var publicBlock = regexp.MustCompile(`(?s)-----BEGIN (?:CERTIFICATE|PUBLIC KEY|RSA PUBLIC KEY|SSH2 PUBLIC KEY).*?(?:-----END [A-Z0-9 ]+-----|\z)`)
 
-// labelWindow is how far back a hash label is looked for, and gitPathWindow the path of a URL before a
-// git object, which may have another one in it (/compare/<sha>...).
+// labelWindow is how far back a hash label is looked for, and gitPathWindow the URL before a git
+// object, which may have another one in it (/compare/<sha>...).
 const (
 	labelWindow   = 48
-	gitPathWindow = 96
+	gitPathWindow = 256
 )
 
 // randomAt reports whether the token value[start:end] is to be taken for a secret: it looks random, is
-// not a path (a token that starts with a slash, or one in an absolute path), and neither it nor what stands before it says it is a hash.
+// not a path (a token that starts with a slash, or inAbsolutePath), and neither it nor what stands
+// before it says it is a hash or a git object a forge URL names.
 func randomAt(value string, start, end int) bool {
 	token := value[start:end]
-	if token[0] == '/' || !looksRandom(token) || inAbsolutePath(value, start) || hashLabelAtStart.MatchString(token) {
+	if token[0] == '/' || !looksRandom(token) || inAbsolutePath(value, start, end) || hashLabelAtStart.MatchString(token) {
 		return false
 	}
 
 	before := value[max(0, start-labelWindow):start]
 
-	if hashLabelBefore.MatchString(before) || gitObjectName.MatchString(token) && gitPathBefore.MatchString(value[max(0, start-gitPathWindow):start]) {
+	if hashLabelBefore.MatchString(before) || gitObjectInURL(value, start, end) {
 		return false
 	}
 
 	return !gitObject.MatchString(token) || !commitLabelBefore.MatchString(before)
 }
 
-// inAbsolutePath reports whether the token at start is part of an absolute path: the word it is in
-// begins with a slash, or with ~/, as /Users/ci/.cache/<hash>/Build and the parts after its dots do.
-// A word that begins with two slashes is the rest of a URL, whose path may hold a token.
-func inAbsolutePath(value string, start int) bool {
+// gitObjectInURL reports whether the token value[start:end] is a git object that a forge URL names
+// (gitPathBefore).
+func gitObjectInURL(value string, start, end int) bool {
+	return gitObjectName.MatchString(value[start:end]) && gitPathBefore.MatchString(value[max(0, start-gitPathWindow):start])
+}
+
+// inAbsolutePath reports whether the token value[start:end] is a part of an absolute path that holds
+// no secret: the rest of the path after a dot directory or a dot file (/Users/ci/.cache/<hash>/Build),
+// or the end of a file name after a dot in it, up to its extension (/x/name26.2-<hash>.statcache).
+// Any other part of a path is judged as a token, as is the rest of a URL, which begins with two
+// slashes.
+func inAbsolutePath(value string, start, end int) bool {
+	if start < 2 || value[start-1] != '.' {
+		return false
+	}
+
 	from := start
 	for from > 0 && !endsPathWord(value[from-1]) {
 		from--
 	}
 
 	word := value[from:]
+	if !strings.HasPrefix(word, "~/") && (!strings.HasPrefix(word, "/") || strings.HasPrefix(word, "//")) {
+		return false
+	}
 
-	return strings.HasPrefix(word, "~/") || strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "//")
+	if value[start-2] == '/' {
+		return true
+	}
+
+	return strings.IndexByte(value[start:end], '/') < 0 && fileExtension.MatchString(value[end:])
 }
+
+// fileExtension matches the extension that ends a file name: a dot and letters, then the end of the
+// path.
+var fileExtension = regexp.MustCompile("^\\.[A-Za-z]{1,16}(?:$|[\\s\"'`=:,;()\\[\\]{}<>|])")
 
 func endsPathWord(c byte) bool {
 	return c <= ' ' || strings.IndexByte("\"'`=:,;([{<>|", c) >= 0
@@ -215,21 +241,29 @@ func randomSpans(key, value string) []span {
 		}
 
 		end := randomTokenEnd(value[:limit], i)
-
-		// The name of a repository is kept, and the rest of the token judged without it.
-		check := end
-		if gitRepository(value, end) {
-			check = i + max(0, strings.LastIndexByte(value[i:end], '/'))
-		}
-
-		if check > i && randomAt(value, i, check) {
-			spans = append(spans, randomParts(value, i, check)...)
-		}
-
+		spans = append(spans, tokenSpans(value, i, end)...)
 		i = end
 	}
 
 	return spans
+}
+
+// tokenSpans is what to replace of the token value[start:end]. The name of a repository before .git
+// is kept; the rest of the token is judged as it would be with the name, and also without it, as a
+// random part may stand before the name.
+func tokenSpans(value string, start, end int) []span {
+	switch repository := gitRepository(value, end); {
+	case randomAt(value, start, end) && repository:
+		return withoutRepository(value, start, end, randomParts(value, start, end))
+	case randomAt(value, start, end):
+		return randomParts(value, start, end)
+	case repository:
+		if name := start + strings.LastIndexByte(value[start:end], '/'); name > start && randomAt(value, start, name) {
+			return randomParts(value, start, name)
+		}
+	}
+
+	return nil
 }
 
 // pathWord matches a part of a path or a URL that is a word or a number, with hyphens or underscores:
@@ -251,9 +285,31 @@ func randomParts(value string, start, end int) []span {
 		return whole
 	}
 
-	var parts []span
+	parts, shape, ok := pathParts(value, start, end)
 
-	words, longest := 0, 0
+	// A path whose parts are all words may still look random as a whole, and is taken whole then,
+	// unless one of its parts is a git object the URL names, which is all that would look random in it.
+	if !ok || parts == nil && !shape.gitObject || shape.words < 2 || shape.longest < minPathWord {
+		return whole
+	}
+
+	return parts
+}
+
+// pathShape is what pathParts found in a path besides its random parts: how many words, how long the
+// longest, and whether one is a git object a URL names.
+type pathShape struct {
+	words, longest int
+	gitObject      bool
+}
+
+// pathParts returns the parts of value[start:end] between its slashes that look random, and the shape
+// of the others, which is not ok when one of them is neither random nor a word.
+func pathParts(value string, start, end int) ([]span, pathShape, bool) {
+	var (
+		parts []span
+		shape pathShape
+	)
 
 	for from := start; from < end; {
 		to := strings.IndexByte(value[from:end], '/')
@@ -268,21 +324,61 @@ func randomParts(value string, start, end int) []span {
 		case randomAt(value, from, to):
 			parts = append(parts, span{start: from, end: to})
 		case pathWord.MatchString(value[from:to]):
-			words++
-			longest = max(longest, to-from)
+			shape.words++
+			shape.longest = max(shape.longest, to-from)
+			shape.gitObject = shape.gitObject || gitObjectInURL(value, from, to)
 		default:
-			return whole
+			return nil, shape, false
 		}
 
 		from = to + 1
 	}
 
-	if words < 2 || longest < minPathWord {
-		return whole
+	return parts, shape, true
+}
+
+// withoutRepository is the parts of the token value[start:end] without its last segment, the name of
+// a repository before .git, which is no secret though it may look like one (a hash). A part that held
+// the name and more ends before the name, and what is left of it stays a part unless each of its
+// segments is a word that does not look random, as an owner is (acme/<hash>.git).
+func withoutRepository(value string, start, end int, parts []span) []span {
+	name := start + strings.LastIndexByte(value[start:end], '/') + 1
+
+	kept := make([]span, 0, len(parts))
+
+	for _, sp := range parts {
+		switch {
+		case sp.end < name:
+			kept = append(kept, sp)
+		case sp.start < name-1:
+			if !wordsAlone(value, sp.start, name-1) {
+				kept = append(kept, span{start: sp.start, end: name - 1})
+			}
+		}
 	}
 
-	// A path of words alone looks random only as a whole.
-	return parts
+	return kept
+}
+
+// wordsAlone reports whether each segment of value[start:end] between slashes is a word that does not
+// look random.
+func wordsAlone(value string, start, end int) bool {
+	for from := start; from < end; {
+		to := strings.IndexByte(value[from:end], '/')
+		if to < 0 {
+			to = end
+		} else {
+			to += from
+		}
+
+		if to > from && (!pathWord.MatchString(value[from:to]) || randomAt(value, from, to)) {
+			return false
+		}
+
+		from = to + 1
+	}
+
+	return true
 }
 
 // beginsWithWord reports whether the part of value[start:end] before its first slash is a word that

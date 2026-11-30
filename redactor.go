@@ -88,14 +88,25 @@ var (
 	smallNumber = regexp.MustCompile(`^[0-9]{1,4}$`)
 )
 
-// maskedValue matches a value something upstream has masked already: [REDACTED], ****, <unset>.
+// maskedValue matches a value something upstream has masked already: [REDACTED], ****, and a few
+// words in angle brackets (<unset>). Any other word in them may be a password.
+var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+
 // envNameList matches a value that is the names of other envs, each of words and an underscore at
-// least, as a list of keys to copy has them (SECRETS_GENERATOR_WORK_DIR). A word of a random string
-// in one letter case has a digit between its letters, which no word of such a name has.
+// least (OTHER_ENV_NAME, NEXT_ONE), and envNameListKey a key that says its value is such a list:
+// its last word is keys, envs, names or vars (DestinationKeys, COPY_ENVS), and no word of it names a
+// secret. Under any other key such a value may be a password made of words.
 var (
-	maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>)$`)
-	envNameList = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
+	envNameList    = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
+	envNameListKey = regexp.MustCompile(`(?i)(?:^|_)(?:keys|envs|names|vars|variables)$`)
+	secretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session`)
 )
+
+func isEnvNameList(key, value string) bool {
+	named := camelBoundary.ReplaceAllString(key, "${1}_${2}")
+
+	return envNameListKey.MatchString(named) && !secretWord.MatchString(named) && envNameList.MatchString(value)
+}
 
 // commandEnvSuffix matches the *_COMMAND / *_CMD / *_SCRIPT env-key naming convention.
 var commandEnvSuffix = regexp.MustCompile(`(?i)(_command|_cmd|_script)$`)
@@ -275,14 +286,21 @@ func (p placeholders) of(value string) string {
 var secretReference = regexp.MustCompile(`(?i)^\s*(?:arn:aws(?:-cn|-us-gov)?:[a-z0-9-]+:[a-z0-9-]*:(?:[0-9]{12}|aws)?:[!-~]+|` +
 	`sm://[a-z0-9][a-z0-9._:-]*(?:/[!-.0-~]+)+)\s*$`)
 
-// isExemptEnv reports whether an entry is not judged by its key or by the random look of its value
-// (non-secret keys, empty values, switches, small numbers, masks, names of envs). Declared secrets and what the contents
-// signatures find are still redacted in it.
+// isExemptEnv reports whether an entry is not judged by its key or by the random look of its value:
+// a plain one (isPlainEnv), a mask, or a list of the names of envs under a key that says so. Declared
+// secrets and what the contents signatures find are still redacted in it.
 func isExemptEnv(name, value string) bool {
 	trimmed := strings.TrimSpace(value)
 
-	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) ||
-		maskedValue.MatchString(trimmed) || envNameList.MatchString(trimmed) {
+	return isPlainEnv(name, value) || maskedValue.MatchString(trimmed) || isEnvNameList(name, trimmed)
+}
+
+// isPlainEnv reports whether an entry has a key that names no secret, an empty value, a switch or a
+// small number.
+func isPlainEnv(name, value string) bool {
+	trimmed := strings.TrimSpace(value)
+
+	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) {
 		return true
 	}
 
