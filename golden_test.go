@@ -309,7 +309,7 @@ func goldenEnvNameListKey(key string) bool {
 
 	return !slices.ContainsFunc([]string{"pass", "pwd", "secret", "token", "credential", "auth", "api", "private", "signing",
 		"access", "crypt", "license", "ssh", "gpg", "pgp", "cert", "cookie", "session", "master", "deploy", "shared", "server",
-		"service", "client", "account", "storage", "jwt", "rsa", "aes", "hmac", "sdk"}, func(w string) bool { return strings.Contains(lower, w) })
+		"service", "client", "account", "storage", "jwt", "rsa", "aes", "hmac", "sdk", "key", "keystore", "pin"}, func(w string) bool { return strings.Contains(lower, w) })
 }
 
 func anyKey(string) bool { return true }
@@ -349,42 +349,6 @@ const (
 	goldenPlaceholder = `<(?:hmac|sha256)@[0-9a-f]{8}>`
 	goldenForgePath   = `(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/`
 )
-
-// goldenNeighbours matches the entries of an env dump after a label with no value, from the start: a
-// NAME: with nothing, a keyword or a small number, or a NAME_OF_WORDS: (words of two capitals at least)
-// with a mask or an absolute path of two parts at least, then more of those.
-var goldenNeighbours = func() *regexp.Regexp { //nolint:gochecknoglobals
-	const (
-		keyword = `(?i:true|false|null|yes|no)`
-		number  = `[0-9]{1,4}`
-		mask    = `\[REDACTED\]|\*{3,}`
-		path    = `~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*`
-		words   = `[A-Z]{2,}(?:_[A-Z]{2,})+:`
-	)
-
-	plain := `(?:` + words + `(?:` + mask + `|` + path + `\]?))`
-	name := `(?:[A-Z][A-Z0-9_]*:(?:` + keyword + `|` + number + `)?|` + plain + `)`
-	first := `(?:[A-Z][A-Z0-9_]{2,}:(?:` + keyword + `|` + number + `)?|` + plain + `)`
-
-	re := regexp.MustCompile(`^(` + first + `(?:\s+` + name + `)*)(?:\s|$)`)
-	re.Longest()
-
-	return re
-}()
-
-// envDumpNeighbours covers the entries of an env dump (goldenNeighbours) after a label with no value,
-// the most of them that end at a space or the end.
-func envDumpNeighbours(in string, start int) int {
-	if !regexp.MustCompile(`[:=]\s*$`).MatchString(in[:start]) {
-		return 0
-	}
-
-	if m := goldenNeighbours.FindStringSubmatch(in[start:]); m != nil {
-		return len(m[1])
-	}
-
-	return 0
-}
 
 // afterDotDirectory covers the rest of an absolute path after a dot directory, as far as base64
 // characters go from start, after /. and the path before it, when it has a slash and is plain words:
@@ -544,7 +508,6 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 		regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)\s*$`))},
 	{"names of envs under a key that says so", goldenEnvNameListKey, matchAfter(regexp.MustCompile(`^\s*$`),
 		regexp.MustCompile(`^[A-Z]+[0-9]*(?:_[A-Z0-9]+)+(?:,\s*[A-Z]+[0-9]*(?:_[A-Z0-9]+)+)*\s*$`))},
-	{"the next entry of an env dump", nil, envDumpNeighbours},
 	{"the rest of an absolute path after a dot directory", anyKey, afterDotDirectory},
 	{"a file name in an absolute path up to its extension", anyKey, matchAfter(
 		regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/`+goldenPathChars+`*\.$`),

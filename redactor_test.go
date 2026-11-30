@@ -3947,6 +3947,8 @@ func Test_RedactKeyValue_AMaskOrNamesOfEnvsAreKept(t *testing.T) {
 		"destination_keys":    "OTHER_ENV_NAME",
 		"_KEYS":               "OTHER_ENV_NAME",
 		"SECRETS_VARS":        "OTHER_ENV_NAME",
+		"KEY_VARS":            "HUNTER_TWO",
+		"SIGNING_KEY_ENVS":    "HUNTER_TWO",
 		"DB_PASSWORD":         "SUPER_SECRET_2024",
 		"API_KEY":             "CORRECT_HORSE_BATTERY_STAPLE",
 		"ADMIN_PASSWORD":      "ADMIN_PASSWORD",
@@ -4004,28 +4006,29 @@ func Test_Redact_AnAuthorizationLabelBeforeAPath(t *testing.T) {
 	}
 }
 
-// In an env dump the entry after one with no value is no value of it: a NAME: with a keyword or a
-// small number, and a NAME_OF_WORDS: with a mask or a path of two parts at least.
+// In an env dump the entry after one with no value is no value of it when it is a NAME: with nothing,
+// a keyword or a small number, as in 1.0.0.
 func Test_Redact_TheNextEntryOfAnEnvDumpIsNoValue(t *testing.T) {
 	t.Parallel()
 
 	s := newSession(t)
 
 	for _, line := range []string{
+		"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true",
+		"TZ:UTC STORE_PASSWORD: BUILD_STATUS:0 CI:true",
+	} {
+		assert.Equal(t, line, s.Redact(line))
+	}
+
+	// Any name with a mask or a path may be a password, as may a lower-case word, a snake_case_name:
+	// or anything glued to the colon.
+	for _, line := range []string{
 		"LANG:C.UTF-8 RELAY_SERVICE_API_KEY: TOOL_HOME:/opt/tool/share/default",
 		"TZ:UTC DEPLOY_TOKEN: REGISTRY_PUSH_TOKEN:[REDACTED]",
 		"feature_flag:false STORE_PASSWORD: OTHER_NAME:/a/b CI:true",
 		"DEPLOY_TOKEN: TOOL_PATHS:/opt/a/bin:/opt/b/bin",
 		"TOKEN: OTHER_NAME:/a/b",
-		"SSH_RSA_PRIVATE_KEY: STEPLIB_BUILD_STATUS:0 XDG_DATA_DIRS:/usr/local/share:/usr/share",
 		"DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED] DOCKER_LOGIN_USER:[REDACTED] E2E_TESTING:true",
-	} {
-		assert.Equal(t, line, s.Redact(line))
-	}
-
-	// A lower-case word, a snake_case_name:, a name with a digit or a word of one letter before a mask
-	// or a path, a path of one part or anything glued to the colon may be a password.
-	for _, line := range []string{
 		"build_script_path: deploy_ssh_private_key: run_root_dir:/ci/work/_tmp]",
 		"feature_flag:false STORE_PASSWORD: OTHER_NAME:/a/b is_verbose:true CI:true",
 		"password: my_pass:/a/b]",
@@ -4210,6 +4213,64 @@ func Test_Redact_AQuoteAfterAClosingQuoteGoesOnWithTheValue(t *testing.T) {
 		once := s.Redact(line)
 		assert.Equal(t, once, s.Redact(once), line)
 		assert.NotRegexp(t, `"0|"cd|'0|\\0|\)0|\]b`, once, line)
+	}
+}
+
+// A quote at the start of what a rule takes next to a placeholder stays with it when a quote in it
+// closes it, or the next pass would pair the quote left out with one after it.
+func Test_Redact_AQuoteClosedInARunStaysInIt(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	s.AddSecrets(" ")
+
+	for _, line := range []string{`&keY= "0"0&"`, `token= ""0"0&"`, `token=<hmac@0123abcd>""0"0 x"`} {
+		once := s.Redact(line)
+		assert.Equal(t, once, s.Redact(once), line)
+	}
+}
+
+// An escaped line break or tab after a closing quote and a bracket ends the value, as in 1.0.0: what
+// follows it is the next line of a log that was put on one.
+func Test_Redact_AnEscapedLineBreakAfterAClosingQuoteEndsTheValue(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for line, want := range map[string]string{
+		`token='abc')\nx="keep me"`:      `token=` + s.Placeholder(`abc`) + `)\nx="keep me"`,
+		`--token "abc")\nnext line keep`: `--token ` + s.Placeholder(`abc`) + `)\nnext line keep`,
+		`token='abc')\tx`:                `token=` + s.Placeholder(`abc`) + `)\tx`,
+		`token='abc')\rx`:                `token=` + s.Placeholder(`abc`) + `)\rx`,
+	} {
+		assert.Equal(t, want, s.Redact(line), line)
+	}
+}
+
+// A value after a password label that begins with an escape and has a placeholder in its first word
+// runs to the end of the line, so that what is redacted next to the placeholder is not taken with the
+// rest of the line the next time.
+func Test_Redact_AnEscapeBeforeAPlaceholderInAPasswordTakesTheLine(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	const existing = "<hmac@0123abcd>"
+
+	for _, line := range []string{
+		`password: \tb` + existing + ` cd`,
+		`PASSWORD: \tb` + existing + ` cd`,
+		`password: \nb` + existing + ` cd`,
+		`PASSWORD: \t/b` + existing + `A_B, C_D token:x`,
+		`/ci/MY_ENV_VARS=PASSWORD: \t/b` + existing + `A_B, C_Dx-access-token:]~`,
+		`secret: \tb` + existing + ` cd`,
+	} {
+		once := s.Redact(line)
+		assert.Equal(t, once, s.Redact(once), line)
+		assert.Contains(t, once, existing, line)
+
+		left := regexp.MustCompile(`<hmac@[0-9a-f]{8}>`).ReplaceAllString(once, "")
+		assert.NotRegexp(t, `cd|C_D`, left, line)
 	}
 }
 

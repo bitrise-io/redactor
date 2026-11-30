@@ -297,10 +297,17 @@ func delimiterBefore(s string) int {
 // withoutDelimiters returns where part[start:end] begins and ends without the delimiters at its ends,
 // and a comma or a semicolon after a closing quote or bracket among them. A quote at the end that
 // closes one opened within what is left stays with it (0"0" of 0"0""'0), or what follows would pair
-// with its opening quote the next time.
+// with its opening quote the next time. So does a quote at the start that one left in it closes
+// (""0"0 of <hmac@…>""0"0), or that one would pair with a quote after the run.
 func withoutDelimiters(part string, start, end int) (int, int) {
+	opener := -1
+
 	for from := start; start < end; {
 		if n := delimiterAfter(part[start:end]); n > 0 {
+			if isQuote(part[start+n-1]) {
+				opener = start
+			}
+
 			start += n
 		} else if start > from && listAfter(part[start-1], part[start]) {
 			start++
@@ -319,7 +326,22 @@ func withoutDelimiters(part string, start, end int) (int, int) {
 		}
 	}
 
-	return start, end
+	return withOpener(part, opener, start, end), end
+}
+
+// withOpener returns where part[start:end] begins with the quote left out before it at opener (with
+// the backslashes that escape it), when start < end and a quote in it closes that one; -1 is none.
+func withOpener(part string, opener, start, end int) int {
+	if opener < 0 || start >= end {
+		return start
+	}
+
+	quote := part[opener+delimiterAfter(part[opener:end])-1]
+	if strings.Count(part[start:end], string(quote))%2 == 1 {
+		return opener
+	}
+
+	return start
 }
 
 // closesQuote reports whether s ends in a quote that it has an even number of: one that closes a

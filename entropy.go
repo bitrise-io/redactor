@@ -159,10 +159,11 @@ const (
 
 // randomAt reports whether the token value[start:end] is to be taken for a secret: it looks random, is
 // not a path (a token that starts with a slash, or inAbsolutePath), and neither it nor what stands
-// before it says it is a hash or a git object a forge URL names.
-func randomAt(value string, start, end int) bool {
+// before it says it is a hash or a git object a forge URL names. The word that holds the token, up to
+// a space or a delimiter (endsPathWord), begins at word.
+func randomAt(value string, word, start, end int) bool {
 	token := value[start:end]
-	if token[0] == '/' || !looksRandom(token) || inAbsolutePath(value, start, end) || hashLabelAtStart.MatchString(token) {
+	if token[0] == '/' || !looksRandom(token) || inAbsolutePath(value, word, start, end) || hashLabelAtStart.MatchString(token) {
 		return false
 	}
 
@@ -186,19 +187,14 @@ func gitObjectInURL(value string, start, end int) bool {
 // in /Users/ci/.bitrise/cache/xcode-dd/da5d0fa3c274ad09/Build, or the end of a file name after a dot
 // in it, up to its extension (/x/name26.2-<hash>.statcache, /x/.name-<hash>.json). Any other part of
 // a path is judged as a token, a dot file's name without an extension too, as is the rest of a URL,
-// which begins with two slashes.
-func inAbsolutePath(value string, start, end int) bool {
+// which begins with two slashes. The path is the word that begins at word (wordStart).
+func inAbsolutePath(value string, word, start, end int) bool {
 	if start < 2 || value[start-1] != '.' {
 		return false
 	}
 
-	from := start
-	for from > 0 && !endsPathWord(value[from-1]) {
-		from--
-	}
-
-	word := value[from:]
-	if !strings.HasPrefix(word, "~/") && (!strings.HasPrefix(word, "/") || strings.HasPrefix(word, "//")) {
+	path := value[word:]
+	if !strings.HasPrefix(path, "~/") && (!strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//")) {
 		return false
 	}
 
@@ -249,6 +245,16 @@ var fileExtension = regexp.MustCompile("^\\.[A-Za-z]{1,16}(?:$|[\\s\"'`=:,;()\\[
 
 func endsPathWord(c byte) bool {
 	return c <= ' ' || strings.IndexByte("\"'`=:,;([{<>|", c) >= 0
+}
+
+// wordStart returns where the word that holds value[at] begins: after the last space or delimiter
+// (endsPathWord) before at.
+func wordStart(value string, at int) int {
+	for at > 0 && !endsPathWord(value[at-1]) {
+		at--
+	}
+
+	return at
 }
 
 // gitRepository reports whether what follows a token at end makes its last part the name of a git
@@ -309,14 +315,23 @@ func randomSpans(key, value string) []span {
 
 	blocks := publicBlock.FindAllStringIndex(value, -1)
 
+	// word is where the word the next token stands in begins (wordStart), found as i moves on, so that
+	// the tokens of a long word do not each look back for its start.
+	word := 0
+
 	for i := 0; i < len(value); {
 		if len(blocks) > 0 && i >= blocks[0][0] {
 			i, blocks = blocks[0][1], blocks[1:]
+			word = wordStart(value, i)
 
 			continue
 		}
 
 		if !isBase64Char(value[i]) {
+			if endsPathWord(value[i]) {
+				word = i + 1
+			}
+
 			i++
 
 			continue
@@ -328,7 +343,13 @@ func randomSpans(key, value string) []span {
 		}
 
 		end := randomTokenEnd(value[:limit], i)
-		spans = append(spans, tokenSpans(value, i, end)...)
+		spans = append(spans, tokenSpans(value, word, i, end)...)
+
+		// The padding of a token, =, ends a word.
+		if value[end-1] == '=' {
+			word = end
+		}
+
 		i = end
 	}
 
@@ -337,16 +358,17 @@ func randomSpans(key, value string) []span {
 
 // tokenSpans is what to replace of the token value[start:end]. The name of a repository before .git
 // after an owner (repositoryOwner) is kept; the rest of the token is judged as it would be with the
-// name, and also without it, as a random part may stand before the name.
-func tokenSpans(value string, start, end int) []span {
-	switch repository := gitRepository(value, end); {
-	case randomAt(value, start, end) && repository && repositoryOwner(value, start, end):
-		return withoutRepository(value, start, end, randomParts(value, start, end))
-	case randomAt(value, start, end):
-		return randomParts(value, start, end)
+// name, and also without it, as a random part may stand before the name. The word that holds the
+// token begins at word.
+func tokenSpans(value string, word, start, end int) []span {
+	switch random, repository := randomAt(value, word, start, end), gitRepository(value, end); {
+	case random && repository && repositoryOwner(value, start, end):
+		return withoutRepository(value, word, start, end, randomParts(value, word, start, end))
+	case random:
+		return randomParts(value, word, start, end)
 	case repository:
-		if name := start + strings.LastIndexByte(value[start:end], '/'); name > start && randomAt(value, start, name) {
-			return randomParts(value, start, name)
+		if name := start + strings.LastIndexByte(value[start:end], '/'); name > start && randomAt(value, word, start, name) {
+			return randomParts(value, word, start, name)
 		}
 	}
 
@@ -416,13 +438,13 @@ const minPathWord = 3
 // when the path begins with a word, all the other parts are words, at least two of them, and one of
 // them is minPathWord long. Otherwise, as in a base64 blob, it is the whole token: a few characters
 // of base64 between two slashes pass for a word often enough, a word at its start seldom.
-func randomParts(value string, start, end int) []span {
+func randomParts(value string, word, start, end int) []span {
 	whole := []span{{start: start, end: end}}
-	if strings.Count(value[start:end], "/") < minPathSlashes || !beginsWithWord(value, start, end) {
+	if strings.Count(value[start:end], "/") < minPathSlashes || !beginsWithWord(value, word, start, end) {
 		return whole
 	}
 
-	parts, shape, ok := pathParts(value, start, end)
+	parts, shape, ok := pathParts(value, word, start, end)
 
 	// A path whose parts are all words may still look random as a whole, and is taken whole then,
 	// unless one of its parts is a git object the URL names, which is all that would look random in it.
@@ -442,11 +464,24 @@ type pathShape struct {
 
 // pathParts returns the parts of value[start:end] between its slashes that look random, and the shape
 // of the others, which is not ok when one of them is neither random nor a word.
-func pathParts(value string, start, end int) ([]span, pathShape, bool) {
+func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 	var (
 		parts []span
 		shape pathShape
 	)
+
+	// Whether a - is no part to judge depends on the URL alone, so it is found once, at the first -.
+	forge := -1
+	forgeDash := func() bool {
+		if forge < 0 {
+			forge = 0
+			if forgeURLAt(forgeURLBefore, value[max(0, start-gitPathWindow):end]) {
+				forge = 1
+			}
+		}
+
+		return forge == 1
+	}
 
 	for from := start; from < end; {
 		to := strings.IndexByte(value[from:end], '/')
@@ -457,8 +492,8 @@ func pathParts(value string, start, end int) ([]span, pathShape, bool) {
 		}
 
 		switch {
-		case to == from, value[from:to] == "-" && forgeURLAt(forgeURLBefore, value[max(0, start-gitPathWindow):end]):
-		case randomAt(value, from, to):
+		case to == from, value[from:to] == "-" && forgeDash():
+		case randomAt(value, word, from, to):
 			parts = append(parts, span{start: from, end: to})
 		case pathWord.MatchString(value[from:to]):
 			shape.words++
@@ -478,7 +513,7 @@ func pathParts(value string, start, end int) ([]span, pathShape, bool) {
 // a repository before .git, which is no secret though it may look like one (a hash). A part that held
 // the name and more ends before the name, and what is left of it stays a part unless each of its
 // segments is a word that does not look random, as an owner is (acme/<hash>.git).
-func withoutRepository(value string, start, end int, parts []span) []span {
+func withoutRepository(value string, word, start, end int, parts []span) []span {
 	name := start + strings.LastIndexByte(value[start:end], '/') + 1
 
 	kept := make([]span, 0, len(parts))
@@ -488,7 +523,7 @@ func withoutRepository(value string, start, end int, parts []span) []span {
 		case sp.end < name:
 			kept = append(kept, sp)
 		case sp.start < name-1:
-			if !wordsAlone(value, sp.start, name-1) {
+			if !wordsAlone(value, word, sp.start, name-1) {
 				kept = append(kept, span{start: sp.start, end: name - 1})
 			}
 		}
@@ -499,7 +534,7 @@ func withoutRepository(value string, start, end int, parts []span) []span {
 
 // wordsAlone reports whether each segment of value[start:end] between slashes is a word that does not
 // look random.
-func wordsAlone(value string, start, end int) bool {
+func wordsAlone(value string, word, start, end int) bool {
 	for from := start; from < end; {
 		to := strings.IndexByte(value[from:end], '/')
 		if to < 0 {
@@ -508,7 +543,7 @@ func wordsAlone(value string, start, end int) bool {
 			to += from
 		}
 
-		if to > from && (!pathWord.MatchString(value[from:to]) || randomAt(value, from, to)) {
+		if to > from && (!pathWord.MatchString(value[from:to]) || randomAt(value, word, from, to)) {
 			return false
 		}
 
@@ -520,10 +555,10 @@ func wordsAlone(value string, start, end int) bool {
 
 // beginsWithWord reports whether the part of value[start:end] before its first slash is a word that
 // does not look random.
-func beginsWithWord(value string, start, end int) bool {
+func beginsWithWord(value string, word, start, end int) bool {
 	first := start + strings.IndexByte(value[start:end], '/')
 
-	return pathWord.MatchString(value[start:first]) && !randomAt(value, start, first)
+	return pathWord.MatchString(value[start:first]) && !randomAt(value, word, start, first)
 }
 
 // randomTokenEnd returns where the token that starts at i ends: its base64 characters and up to two

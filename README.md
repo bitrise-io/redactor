@@ -94,12 +94,10 @@ Other behaviour worth knowing:
 - **A value that is already masked is left alone**: `[REDACTED]`, `****`, `<unset>`, when nothing
   is glued to it. So is the entry of an env dump that follows a label with no value of its own: an
   upper-case `NAME:` with nothing, a keyword or a number of up to four digits after it
-  (`DEPLOY_TOKEN: BUILD_STATUS:0`), or a name of upper-case words of two letters or more joined by
-  underscores, with no digit, and a mask or an absolute path of two parts or more after it
-  (`API_KEY: TOOL_HOME:/opt/tool/share`, `DEPLOY_TOKEN: REGISTRY_TOKEN:[REDACTED]`), and after it
-  more of them. Any other name with a mask or a path is taken for a value (`API_KEY: HUNTER2PASS:/x/y`,
-  `password: SECRET_X:****`), and so are lower-case names, with an underscore or not
-  (`password: letmein:1234`, `token: ab_cd:true`, `password: my_pass:/a/b]`). After a password or a secret, which take the rest of the line, a mask is left
+  (`DEPLOY_TOKEN: BUILD_STATUS:0 CI:true`), and after it more of them, as in 1.0.0. Any name with a
+  mask or a path after it is taken for a value (`API_KEY: TOOL_HOME:/opt/tool/share`,
+  `password: SECRET_X:****`), and so are lower-case names (`password: letmein:1234`,
+  `token: ab_cd:true`). After a password or a secret, which take the rest of the line, a mask is left
   when what follows it has no digit and no double quote in it, or is the rest of an env dump
   (`PASSWORD:[REDACTED] BUILD_NUMBER:6810 CI:true`); `<unset>` when nothing follows it.
 - **A provider token is not taken inside a compilation cache key of Xcode.** The GitHub, GitLab,
@@ -205,9 +203,10 @@ Other behaviour worth knowing:
   `_ENV_NAMES`, `_VARS` or `_VARIABLES` after another word and has none of `pass`, `pwd`, `secret`,
   `token`, `credential`, `auth`, `api`, `private`, `signing`, `access`, `crypt`, `license`, `ssh`,
   `gpg`, `pgp`, `cert`, `cookie`, `session`, `master`, `deploy`, `shared`, `server`, `service`,
-  `client`, `account`, `storage`, `jwt`, `rsa`, `aes`, `hmac`, `sdk` in it (any key that ends in
-  `KEYS` or `NAMES` otherwise: `APP_KEYS=MY_SUPER_SECRET_PASSWORD`, `KEY_NAMES=…`,
-  `MASTER_KEYS=PROD_PASS_2024`, and `DB_PASSWORD=SUPER_SECRET_2024` are replaced); the commit messages and release notes Bitrise puts in a
+  `client`, `account`, `storage`, `jwt`, `rsa`, `aes`, `hmac`, `sdk`, `key` (`keystore` too) or `pin`
+  in it (`KEY_VARS=HUNTER_TWO` is replaced, and so are a key that ends in
+  `KEYS` or `NAMES` otherwise, `APP_KEYS=MY_SUPER_SECRET_PASSWORD`, `KEY_NAMES=…`,
+  `MASTER_KEYS=PROD_PASS_2024`, and `DB_PASSWORD=SUPER_SECRET_2024`); the commit messages and release notes Bitrise puts in a
   build's environment (`BITRISE_GIT_MESSAGE`, `BITRISE_GIT_COMMIT_MESSAGES`,
   `GIT_CLONE_COMMIT_MESSAGE_SUBJECT`, `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`); a few keys
   whose names only look secret (`ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, `SSH_AUTH_SOCK`,
@@ -258,7 +257,9 @@ declared secret. Where a rule would replace a placeholder together with other te
 stays as it is and every run of that other text gets a placeholder of its own. Left out of a run are
 the spaces, quotes (escaped ones, `\"`, too) and brackets at its ends, and a comma or a semicolon
 right after a closing quote or bracket, but for a quote at its end that closes one opened in the
-run (`0"0"` stays whole, or the next pass would pair its quote with what follows); between two placeholders a run of nothing but those,
+run (`0"0"` stays whole, or the next pass would pair its quote with what follows), and for a quote at
+its start that a quote left in the run closes (`""0"0` after a placeholder loses only its first
+quote); between two placeholders a run of nothing but those,
 `,;:=&#`, backslashes and escaped line breaks (`\n`) is left too. Anything else is redacted, `#=`,
 `:` or `\n` after the last placeholder included, as they may be part of a password
 (`password=<sha256@…>\nasty` becomes `password=<sha256@…><hmac@…>`). So `token=<sha256@…>suffix`
@@ -268,12 +269,20 @@ becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of `foo <sha256@…> bar`
 credentials of a URL, as the credential of an `Authorization` header), that is nothing but
 placeholders and spaces, quotes, brackets, backslashes, `,` and `;` is left as it is. An env map an older client
 redacted keeps its placeholders when it is redacted again on arrival, and redacting an output again
-changes nothing, with two exceptions that 1.0.0 has too: after a password or a secret label, a
+changes nothing, with five exceptions that 1.0.0 has too: after a password or a secret label, a
 placeholder with a digit or a double quote after it on its line is a mask with more of the secret
 after it, which is redacted (below); a declared secret with `<` or `>` in it may find the rest of
-itself next to the placeholder it became; and in the user info of a URL, a `/`, `?`, `#`, a quote,
+itself next to the placeholder it became; in the user info of a URL, a `/`, `?`, `#`, a quote,
 `<` or `>` that another rule hashed first no longer ends it for the URL credentials rule, which
-takes it the second time (`://&key=#&@`). The text around a placeholder that a rule takes is the same as it was in 1.0.0; of
+takes it the second time (`://&key=#&@`); a `&`, or a `;` with more after it, glued to a quoted
+word after a space ends it the first time but not the second, when the word is a placeholder
+(`password ''&` becomes `password <hmac@…>&`, then `password <hmac@…><hmac@…>`;
+`--token 'ab';x` likewise); and after a label, what the first pass left glued to the
+placeholder it made is taken the second time: the next entry of an env dump after a provider token
+(`password: AKIA…CI:true` becomes `password: <hmac@…>CI:true`, then
+`password: <hmac@…><hmac@…>`), and a closing bracket and an escaped line break or tab
+after a quoted value (`token='abc')\nx="keep me"` becomes `token=<hmac@…>)\nx="keep me"`, then
+`token=<hmac@…>)<hmac@…>`). The text around a placeholder that a rule takes is the same as it was in 1.0.0; of
 it only the characters above are left in clear, and the rest is no longer one placeholder with the
 placeholder it was next to. One more match is left in part: the end of a URL's user name, its
 password when that is a placeholder already, the host and port after it, and the first two parts of
@@ -559,9 +568,8 @@ takes the config apart one rule and one entry at a time and fails for a piece no
 - An env value of upper-case words joined by underscores under a key such as `DestinationKeys` is
   taken for the names of other envs and kept, even if it is a password. So is the rest of an
   absolute path after a dot directory when it is plain words, with a short id in it
-  (`/.cache/<16 hex>/…`), the entry of an env dump after a label without a value when it looks like
-  one (`token: DEPLOY_KEY:/opt/hunter`), and the first two parts of the path after a URL's
-  placeholder password when they are plain words (`…@github.com/acme/hunter2`).
+  (`/.cache/<16 hex>/…`), and the first two parts of the path after a URL's placeholder password
+  when they are plain words (`…@github.com/acme/hunter2`).
 - A random string under a key that has a word for a hash or an id among its words
   (`APP_VERSION_UNLOCK`, `USER_ID_SEED`).
 - In an exempt env (`RELEASE_NOTES`, a `*_CACHE_KEY`) a secret with no shape and no label, such as

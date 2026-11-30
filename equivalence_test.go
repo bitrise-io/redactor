@@ -376,6 +376,10 @@ var (
 	refSeparatorsOnly     = regexp.MustCompile("^(?:\\\\[nrt]|[,;:=&#\\\\ \\t\\r\\n\\v\\f\"'`()\\[\\]{}])*$")
 )
 
+// refLeadingQuote matches one delimiter of those refLeadingDelimiters matches, the quote of a quote
+// in a group.
+var refLeadingQuote = regexp.MustCompile("\\\\*([\"'`])[,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{]")
+
 // refTrailingDelimiter matches one delimiter at the end of a stretch, as refTrailingDelimiters
 // matches them all.
 var refTrailingDelimiter = regexp.MustCompile("(?:\\\\*([\"'`])([,;]?)|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])$")
@@ -411,6 +415,20 @@ func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
 		text := part[start:end]
 		lead := len(refLeadingDelimiters.FindString(text))
 		core := refTrimTrailing(text[lead:])
+
+		// The last quote left out at the start stays when one left in the core closes it.
+		for _, u := range slices.Backward(refLeadingQuote.FindAllStringSubmatchIndex(text[:lead], -1)) {
+			if u[2] < 0 {
+				continue
+			}
+
+			if core != "" && strings.Count(core, text[u[2]:u[3]])%2 == 1 {
+				core = text[u[0] : lead+len(core)]
+				lead = u[0]
+			}
+
+			break
+		}
 
 		if core == "" || between && refSeparatorsOnly.MatchString(core) {
 			return

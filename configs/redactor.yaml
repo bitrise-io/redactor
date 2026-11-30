@@ -20,13 +20,8 @@ skipSets:
     - '["'']?<[A-Za-z_ -]+>["'']?[\s)\]},;]*$'
   # The next entries of an env dump, where this one has no value: `TOKEN: BUILD_STATUS:0 CI:true`.
   neighbour:
-    # NAME: with nothing, a keyword or a small number, or a NAME_OF_WORDS: (words of two letters at
-    # least, no digit) with a mask or an absolute path of two parts at least, as often as it comes:
-    # TOKEN: BUILD_STATUS:0 CI:true, TOKEN: REGISTRY_TOKEN:[REDACTED], TOOL_PATHS:/opt/a/bin:/opt/b/bin.
-    # Any other name with a mask or a path may be a password (HUNTER2PASS:/x/y, SECRET_X:****), and
-    # so may a lower-case word and a snake_case_name: (hunter_two:/x/y]). Digits only in the number
-    # and the path.
-    - '(?:[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?|[A-Z]{2,}(?:_[A-Z]{2,})+:(?:\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?))(?:\s+(?:[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?|[A-Z]{2,}(?:_[A-Z]{2,})+:(?:\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*\]?)))*\s*$'
+    # NAME: with nothing, a keyword or a small number, as often as it comes
+    - '[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?(?:\s+[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?)*\s*$'
   # Source code that compilers quote in their diagnostics. An alternative that runs to the end of the
   # line gives up at a string literal or a digit, which may be a secret or a part of one.
   code:
@@ -103,7 +98,8 @@ skipSets:
 # the regexp is compiled. Each of them takes a double-quoted string, with escapes, a single-quoted one
 # or one in escaped quotes (`\"abc\"`, as JSON in a string has it), all on one line and going on
 # through what is glued to their closing quote: not a closing bracket that ends it, but quotes and
-# closing brackets before more of it (`""0"0`, `""0)0`). They differ in what else they take. An
+# closing brackets before more of it (`""0"0`, `""0)0`), which is not an escaped line break or tab
+# (`'abc')\nx`). They differ in what else they take. An
 # unquoted value goes on through a quoted part glued to it (`abc" def"`), unless a `,` or a closing
 # bracket follows the quote, which then closes the string the value stands in (`["token=abc","x"]`).
 values:
@@ -111,19 +107,21 @@ values:
   # of the line. `password: my pass phrase`. A placeholder, which may stand for a quoted string that
   # was here, is taken alone, as a mask is, unless something is glued to it or what follows it has a
   # digit or a double quote in it. A value may begin with a backslash and spaces, a space a shell
-  # escapes (`password: \ 0`), but not with another escape, which may be JSON's (`password:\n"`).
-  toEndOfLine: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|<(?:hmac|sha256)@[0-9a-f]{8}>(?:[ \t]+.*[0-9"]|[^\s,;&)\]}"''\\]).*|<(?:hmac|sha256)@[0-9a-f]{8}>|(?:[^\s"''\\]|\\[ \t]+\S).*'
+  # escapes (`password: \ 0`), but not with another escape, which may be JSON's (`password:\n"`),
+  # unless a placeholder follows it in the same word (`password: \tb<hmac@…> cd`): what a rule
+  # redacts of that word is glued to the placeholder, and taken to the end of the line the next time.
+  toEndOfLine: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|<(?:hmac|sha256)@[0-9a-f]{8}>(?:[ \t]+.*[0-9"]|[^\s,;&)\]}"''\\]).*|<(?:hmac|sha256)@[0-9a-f]{8}>|(?:[^\s"''\\]|\\[ \t]+\S|\\[^\s"''\\]\S*<(?:hmac|sha256)@[0-9a-f]{8}>).*'
   # A value after `:` or `=`: a mask with something glued to it, a list, a map, a quoted string, or an
   # unquoted run up to a space, `,`, `;` or `&`. `token=abc123&user=ci` takes `abc123`.
-  bounded: '\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|(?:[^\s"'',;&]|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',;&}\])])+'
+  bounded: '\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|[^\s"''\\,;&)\]}])*)?|(?:[^\s"'',;&]|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',;&}\])])+'
   # A shell word after a command line option or a space: as bounded, but `,`, `;` and `&` do not end
   # an unquoted run, a backslash takes the character after it, a space too, and a `,` after a closing
   # quote ends the word only before a quote or a space, as a serialized list has it. `--token abc,def`
   # takes `abc,def`, and `--token 'abc',def` and `--token abc\ def` all of their value.
-  shellWord: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|(?:\\.|[^\s"'']|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',}\])])+'
+  shellWord: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|(?:\\.|[^\s"'']|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',}\])])+'
   # A password given to a command: a quoted string or anything up to a space outside quotes and not
   # after a backslash, with a `,` after a closing quote as in shellWord. `-p hunter2`, `-p abc\ def`
-  argument: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\.|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|(?:"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|\\.|\S)+'
+  argument: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|["'')\]}]+(?:\\[^nrt\n]|[^\s"''\\,;&)\]}])|,?[^\s"''\\,;&)\]}])*)?|(?:"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|\\.|\S)+'
   # Not a value: a suffix of a label that names an environment, a region or a version, of which
   # a label may have up to three. `_PROD` in `API_KEY_PROD=`, `_v2` in `access_token_v2:`
   envSuffix: '[-_](?:ro|rw|prod|production|staging|stg|stage|dev|qa|test|ci|old|new|eu|us|ap|east|west|north|south|v?[0-9]{1,3})'

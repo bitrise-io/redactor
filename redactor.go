@@ -93,19 +93,21 @@ var (
 var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
 
 // envNameList matches a value that is the names of other envs, each of words and an underscore at
-// least (OTHER_ENV_NAME, NEXT_ONE), and envNameListKey a key that says its value is such a list, of
-// the shapes build logs showed: DestinationKeys or SourceKeys, as a step that copies envs has them,
-// or upper-case words before ENVS, ENV_NAMES, VARS or VARIABLES (EXPORTED_ENVS) of which none names
-// a secret (secretWord). Under any other key, one that ends in KEYS too, such a value may be a
-// password made of words.
+// least (OTHER_ENV_NAME, NEXT_ONE), under a key that says its value is such a list, of the shapes
+// build logs showed: DestinationKeys or SourceKeys, as a step that copies envs has them, or
+// (envNameListKey) upper-case words before ENVS, ENV_NAMES, VARS or VARIABLES (EXPORTED_ENVS) of
+// which none names a secret (secretWord: KEY_VARS). Under any other key, one that ends in
+// KEYS too, such a value may be a password made of words.
 var (
 	envNameList    = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
-	envNameListKey = regexp.MustCompile(`^(?:(?:Destination|Source)Keys|[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES))$`)
-	secretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk`)
+	envNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
+	secretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 
 func isEnvNameList(key, value string) bool {
-	return envNameListKey.MatchString(key) && !secretWord.MatchString(key) && envNameList.MatchString(value)
+	listKey := key == "DestinationKeys" || key == "SourceKeys" || envNameListKey.MatchString(key) && !secretWord.MatchString(key)
+
+	return listKey && envNameList.MatchString(value)
 }
 
 // commandEnvSuffix matches the *_COMMAND / *_CMD / *_SCRIPT env-key naming convention.
@@ -152,7 +154,7 @@ type Signature struct {
 	// for groups of the regexp. Empty, the whole match becomes the placeholder.
 	Replace string `yaml:"replace,omitempty"`
 	// Before is a regexp that what stands right before a match must end in for the match to count,
-	// within the 128 bytes before it. It is a way to say "after one of these words" without the words being
+	// within beforeWindow bytes. It is a way to say "after one of these words" without the words being
 	// part of the match, which lets Regex start at the rarer text and stay cheap. After a match that
 	// does not count the search goes on where its label ends, so a label in its value is found; the
 	// label is the first group, when Regex begins with it, and the first character otherwise. Regex

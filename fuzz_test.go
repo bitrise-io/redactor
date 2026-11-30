@@ -13,7 +13,8 @@ import (
 // declared to leave no part of the line in clear that they do not leave in clear with none declared
 // (hidesAtLeast). Redact changes nothing when run again, unless a declared secret has < or > in it or
 // the output has a placeholder after a password or a secret label with a digit or a double quote after
-// it on its line (maskedWithMore), and no method loses a placeholder of the line.
+// it on its line (maskedWithMore) or text glued to a placeholder that is taken with it again
+// (gluedToPlaceholder), and no method loses a placeholder of the line.
 func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add("deploy --api-key=abc123 https://user:pass@example.com", "API_TOKEN", "abc123", "pass")
 	f.Add("Authorization: Bearer abc.def.ghi", "content", "abc", "bc.d")
@@ -86,13 +87,22 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 // that is redacted, as in 1.0.0: password: <hmac@…> # note 2.
 var maskedWithMore = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret)[^\n]*<(?:hmac|sha256)@[0-9a-f]{8}>[ \t]+[^\n]*[0-9"]`) //nolint:gochecknoglobals
 
+// gluedToPlaceholder matches a placeholder with text glued to it that a rule takes with it when
+// redacted again, as in 1.0.0: the next entry of an env dump after a provider token
+// (<hmac@…>CI:true), a closing bracket and an escaped line break or tab after a quoted value
+// (<hmac@…>)\nx), and a & or a ; with more after it glued to a quoted word after a space
+// (password <hmac@…>&, --token <hmac@…>;x).
+var gluedToPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>(?:[A-Z][A-Z0-9_]*:|[)\]}]+\\[nrt])|` + //nolint:gochecknoglobals
+	`(?:^|\s)<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}]*(?:&|;\S)`)
+
 // blockedUserInfo matches the start of a URL whose user info holds a character that ends it for the
 // URL credentials rule (/ ? # " ' < >, placeholders left out). Another rule may hash that character
 // first (://&key=#&@, ://&key=/&@), and the placeholder it becomes no longer ends the user info, which is redacted
 // again, as in 1.0.0.
 var blockedUserInfo = regexp.MustCompile(`://[^/\s?#"'<>]*[/?#"'<>]\S*@`) //nolint:gochecknoglobals
 
-// redactsOnce fails when the redacted line changes when redacted again, unless it is maskedWithMore;
+// redactsOnce fails when the redacted line changes when redacted again, unless it is maskedWithMore or
+// gluedToPlaceholder;
 // in a line with a blockedUserInfo the URLs are broken up first.
 func redactsOnce(t *testing.T, session *Session, line string) {
 	t.Helper()
@@ -102,7 +112,8 @@ func redactsOnce(t *testing.T, session *Session, line string) {
 		line = strings.ReplaceAll(line, "://", ":/ /")
 	}
 
-	if once := session.Redact(line); !maskedWithMore.MatchString(once) && session.Redact(once) != once {
+	if once := session.Redact(line); !maskedWithMore.MatchString(once) && !gluedToPlaceholder.MatchString(once) &&
+		session.Redact(once) != once {
 		t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
 	}
 }

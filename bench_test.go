@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // bazelLines is build output of the kind a Bazel progress stream carries: paths, timestamps and
@@ -288,5 +289,74 @@ func BenchmarkRedactKeyValueDeclaredSecrets(b *testing.B) {
 				}
 			})
 		}
+	}
+}
+
+// dottedPath is an absolute path whose last part is n random-looking words after dots: every one of
+// them is a token after a dot in the same word, which inAbsolutePath judges.
+func dottedPath(n int) string {
+	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+	var b strings.Builder
+
+	b.WriteString("/x/a")
+
+	x := uint32(1)
+
+	for range n {
+		b.WriteByte('.')
+
+		for range 40 {
+			x = x*1664525 + 1013904223
+			b.WriteByte(chars[x>>24%uint32(len(chars))])
+		}
+	}
+
+	return b.String()
+}
+
+func BenchmarkRedactKeyValueDottedPath(b *testing.B) {
+	cfg, err := DefaultConfig()
+	if err != nil {
+		b.Fatal(err)
+	}
+
+	session := mustNew(b, cfg).NewSession()
+	value := dottedPath(8000)
+
+	b.SetBytes(int64(len(value)))
+
+	for b.Loop() {
+		_ = session.RedactKeyValue("SOME_VALUE", value)
+	}
+}
+
+// The tokens of one long word are judged in time linear in its length: four times the input takes
+// four times as long, not sixteen (a look back to the start of the word for every token after a dot).
+func TestRedactKeyValueTakesLinearTimeOnALongDottedPath(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := DefaultConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session := mustNew(t, cfg).NewSession()
+
+	fastest := func(value string) time.Duration {
+		best := time.Duration(1<<63 - 1)
+
+		for range 3 {
+			start := time.Now()
+			_ = session.RedactKeyValue("SOME_VALUE", value)
+			best = min(best, time.Since(start))
+		}
+
+		return best
+	}
+
+	short, long := fastest(dottedPath(2000)), fastest(dottedPath(8000))
+	if long > 8*short {
+		t.Errorf("4x the input took %.1fx as long (%v, %v)", float64(long)/float64(short), short, long)
 	}
 }
