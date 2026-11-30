@@ -1,0 +1,42 @@
+version: "2"
+linters:
+  default: all
+  disable:
+    - depguard
+    - err113
+    - exhaustruct
+    - godox
+    - govet
+    - lll
+    - mnd
+    - nolintlint
+    - paralleltest
+    - thelper
+    - varnamelen
+    - wsl
+    - funcorder
+    - noinlineerr
+    - perfsprint
+    - godoclint
+  settings:
+    funlen:
+        lines: 120
+    cyclop:
+      max-complexity: 12
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/bitrise-io
+  exclusions:
+    generated: lax

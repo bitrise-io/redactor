@@ -1,0 +1,587 @@
+# Values the label rules below leave alone although a label stands before them. A rule names the sets
+# it uses in `skipSets`; every regexp in a set is matched at the start of the value and runs to its end:
+# one word for most rules, the rest of the line for the freeform ones. What an entry lets follow the
+# thing it describes has no digit and no double quote in it, so that a secret after it is not kept,
+# unless its comment names what may follow.
+skipSets:
+  # What stands where a value would: a keyword, a small number, a CI expression.
+  placeholder:
+    # true, null, 8080, string?
+    - '(?i:true|false|null|nil|none|yes|no|on|off|unset|undefined|[0-9]{1,4}|\*+|string\??|int|bool|str)["'']?[\s)\]},;{]*$'
+    # ${{ secrets.X }}, or its first word
+    - '\$\{\{(?:[^}"'']*\}\}[^"''0-9]*)?$'
+    # "", an empty value
+    - '(?:""|'''')[\s)\]},;]*$'
+  # A value something upstream has masked already. Only when nothing is glued to the mask.
+  masked:
+    # [REDACTED], ****, and after it the other entries of an env dump: BUILD_NUMBER:6810 CI:true
+    - '["'']?(?:\[REDACTED\]|\*{3,})["'']?(?:[\s,;)\]}](?:[^"0-9]*|(?:\s*[A-Za-z_][A-Za-z0-9_.-]*[:=]\S*)*\s*))?$'
+    # <unset>, with nothing after it
+    - '["'']?<[A-Za-z_ -]+>["'']?[\s)\]},;]*$'
+  # The next entries of an env dump, where this one has no value: `TOKEN: BUILD_STATUS:0 CI:true`.
+  neighbour:
+    # NAME: with nothing, a keyword or a small number, as often as it comes
+    - '[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?(?:\s+[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?)*\s*$'
+  # Source code that compilers quote in their diagnostics. An alternative that runs to the end of the
+  # line gives up at a string literal or a digit, which may be a secret or a part of one.
+  code:
+    # the rest of a selector: load(id:token:done:). The message it is quoted in follows, device names
+    # and line numbers included.
+    - '(?:[A-Za-z_]+:)*\)[^A-Za-z0-9\s]{0,2}(?:\s[^"]*)?$'
+    # @escaping
+    - '@[a-z]+(?:[\s),;][^"0-9]*)?$'
+    # a type or nil: (password: String, ...), var token: Data
+    - '(?:nil|String|Int|Bool|Data|URL|Any|NSString|NSData|Boolean|CharArray|ByteArray)[?!]?(?:[,)>\]][^"0-9]*|\s*[{=][^"0-9]*|\s*)$'
+    # Optional(nil), Optional(value)
+    - 'Optional\((?:[A-Za-z_.]*\)+(?:[\s,;)\]][^"0-9]*)?)?$'
+    # try vault.load(...), await client.token()
+    - '(?:try[?!]?|await)\s+[A-Za-z_.]+[.(][^"0-9]*$'
+    # try, await
+    - '(?:try[?!]?|await)$'
+    # { session.token }
+    - '\{\s*[A-Za-z_.()]+\s*\}[^"0-9]*$'
+    # [SearchToken], (NSData *)
+    - '[(\[]+[A-Z][A-Za-z_.]*[\])?!*]*(?:\s[^"0-9]*)?$'
+  # More source code, for a password or a secret: only what cannot be one typed by a person.
+  code_password:
+    # Keys.shared.saved), and a stack frame: (password: Swift.String) -> () at /src/Form.swift:12
+    - '[A-Za-z_]+(?:\.[A-Za-z_]+)+[?!]?(?:\([^"0-9]*|\)[^"0-9]*(?:\sat\s/[^\s"]*)?)$'
+    # vault.load(key: ...), reset()
+    - '[A-Za-z_.]+\((?:[A-Za-z_]+:[^"0-9]*|\)[^"0-9]*)?$'
+    # params["clientSecret"] as? String
+    - '[A-Za-z_.]+\[(?:"[^"]*(?:"\][^"0-9]*)?|''[^'']*(?:''\][^"0-9]*)?)$'
+    # self.password
+    - 'self\.[^"0-9]*$'
+    # login(password: password)
+    - '(?:password|passphrase|secret|newValue)[?!]?\)[^"0-9]*$'
+    # = newValue
+    - 'newValue\b[^"0-9]*$'
+    # a Gradle task: > Task :feature:resetpassword:impl:compileDebugKotlin
+    - '(?:[a-z][A-Za-z_-]*:)*(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*(?:\s+[A-Z-]+)?$'
+  # More source code, for a token, a key or a credential: any identifier without a digit in it.
+  code_token:
+    # session.accessToken, newValue, load(key:)
+    - '[A-Za-z_][A-Za-z_.()?!\[\]]*(?:\.[A-Za-z_]|[()?]|[a-z]{2}[A-Z][a-z]|\[["''])[A-Za-z_.()?!,;\[\]"'']*:?$'
+    # the labels of a selector, or a Gradle task under modules
+    - '(?:[A-Za-z_]+:)+(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)?$'
+    # Request(token: token)
+    - '(?i:tokens?|key|credentials?|value|self)[?!]?[),;]*$'
+    # > Task :core:credentials:lint
+    - '(?:lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)$'
+    # fetch(url, {"credentials": "omit"})
+    - '["'']?(?:omit|include|same-origin)["'']?[\s)\]},;]*$'
+    # a Maven coordinate: androidx.credentials:core:1.2.3
+    - '[a-z0-9_.-]+:[0-9]{1,4}(?:\.[0-9]{1,4}){1,3}(?:[.-][A-Za-z]+[0-9]*)?$'
+  # What follows the word password in a sentence that is not about a particular one.
+  prose:
+    # password is required, password policy
+    - '(?i:for|is|was|you|your|too|found|authentication|reset|changed|policy|field|with|on|from|to|or|of|must|will|via|did|not|incorrect|required|protected|prompt|strength|length|hash|grant|and|the|a|an|in|at|if|has|are|be|can|should|may|file|manager|normal|expired|error|failed|set|cached|empty|missing|invalid|wrong|correct|stored|saved|needed|used|provided|given|enabled|disabled|blank|valid)[.,;:!?)]*$'
+    # punctuation, with at most a word in it
+    - '[^A-Za-z0-9"''$\\]+(?:[A-Za-z]+[^A-Za-z0-9"''$\\]*)?$'
+  # A word as a sentence has them: lower case, capitalised or all capitals, with at most one hyphen.
+  plain_word:
+    # screen, Disclaimer, CLI, sign-in.
+    - '(?:[A-Z]?[a-z]+|[A-Z]+)(?:[''’-][A-Za-z]+)?[.,:;!?…)\]]*$'
+  # A command substitution, which holds no secret itself: --token $(cat token.txt).
+  substitution:
+    # $(cat token.txt), or its first word
+    - '\$\([^)]*(?:\)[^"''0-9]*)?$'
+  # After an option: the next option, not a value.
+  option:
+    # --verbose, -v, --jobs=16; not base64 that starts with a hyphen and ends in padding
+    - '--?[A-Za-z][A-Za-z_-]*(?:=[^=].*)?$'
+    # -
+    - '-$'
+
+# What a label or a command option takes as its value, and the suffix a label may have. `${value:name}`
+# in a signature's regex stands for the regexp named here, in a group of its own; it is put in before
+# the regexp is compiled. Each of them takes a double-quoted string, with escapes, a single-quoted one
+# or one in escaped quotes (`\"abc\"`, as JSON in a string has it), all on one line and going on
+# through what is glued to their closing quote but a closing bracket, and differ in what else they
+# take. An unquoted value goes on through a quoted part glued to it (`abc" def"`), unless a `,` or a
+# closing bracket follows the quote, which then closes the string the value stands in
+# (`["token=abc","x"]`).
+values:
+  # What follows `:` or `=` after a password or a secret: a quoted string, or anything else to the end
+  # of the line. `password: my pass phrase`. A placeholder, which may stand for a quoted string that
+  # was here, is taken alone, as a mask is, unless something is glued to it or what follows it has a
+  # digit or a double quote in it.
+  toEndOfLine: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|<(?:hmac|sha256)@[0-9a-f]{8}>(?:[ \t]+.*[0-9"]|[^\s,;&)\]}"''\\]).*|<(?:hmac|sha256)@[0-9a-f]{8}>|[^\s"''\\].*'
+  # A value after `:` or `=`: a mask with something glued to it, a list, a map, a quoted string, or an
+  # unquoted run up to a space, `,`, `;` or `&`. `token=abc123&user=ci` takes `abc123`.
+  bounded: '\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|(?:[^\s"'',;&]|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',;&}\])])+'
+  # A shell word after a command line option or a space: as bounded, but `,`, `;` and `&` do not end
+  # an unquoted run, a backslash takes the character after it, a space too, and a `,` after a closing
+  # quote ends the word only before a quote or a space, as a serialized list has it. `--token abc,def`
+  # takes `abc,def`, and `--token 'abc',def` and `--token abc\ def` all of their value.
+  shellWord: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?|(?:\\.|[^\s"'']|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',}\])])+'
+  # A password given to a command: a quoted string or anything up to a space outside quotes and not
+  # after a backslash, with a `,` after a closing quote as in shellWord. `-p hunter2`, `-p abc\ def`
+  argument: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?|(?:"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|\\.|\S)+'
+  # Not a value: a suffix of a label that names an environment, a region or a version, of which
+  # a label may have up to three. `_PROD` in `API_KEY_PROD=`, `_v2` in `access_token_v2:`
+  envSuffix: '[-_](?:ro|rw|prod|production|staging|stg|stage|dev|qa|test|ci|old|new|eu|us|ap|east|west|north|south|v?[0-9]{1,3})'
+
+signatures:
+# `replace` is what a match is replaced with; `[REDACTED]` in it stands for the placeholder. Without it
+# the whole match becomes the placeholder.
+  - part: 'contents'
+    # A JWT's header and payload are base64 of JSON objects, which start with `{"`: eyJ. With a space,
+    # a tab, a CR or an LF after the `{` they start with eyA, ewk, ew0 or ewo, and the fourth character
+    # is one that the next space, tab, CR, LF or `"` gives.
+    regex: '(?:eyJ|(?:eyA|ew[0ko])[giJKN])[A-Za-z0-9_-]{5,}\.(?:eyJ|(?:eyA|ew[0ko])[giJKN])[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]*)?'
+    name: 'JWT'
+  - part: 'contents'
+    # Everything up to the last @ before the path, a placeholder of an earlier pass included, so that
+    # an @ in the password or a declared secret in the user name leaves nothing behind.
+    regex: '(:(?:\\*\/){2})(?:[^/\s?#"''<>]|<(?:hmac|sha256)@[0-9a-f]{8}>)+@'
+    replace: '$1[REDACTED]@'
+    name: URL credentials
+  - part: 'contents'
+    # Signed-URL capability tokens (Firebase download token, AWS/GCS presigned Signature and session token).
+    # Anchored on a `?`/`&` query-param boundary with a 16+ char value so it only fires inside URLs, never on
+    # inline keyword=value build flags (those are for the inline label rules below).
+    regex: '([?&](?i:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|Signature|token|sig)=)([^&\s"'']{16,})'
+    replace: '$1[REDACTED]'
+    name: 'Signed URL token'
+  - part: 'contents'
+    # Covers plain, RSA, EC, DSA, OPENSSH, ENCRYPTED, and PGP PRIVATE KEY BLOCK variants.
+    regex: '(?i)-----\s*BEGIN[ A-Z0-9]*?PRIVATE KEY[ A-Z0-9]*?-----[\s\S]*?-----\s*END[ A-Z0-9]*?PRIVATE KEY[ A-Z0-9]*?-----'
+    name: 'Contains a private key'
+  - part: 'contents'
+    # A key block cut off before its END line: everything from its BEGIN line to the end of the string.
+    # It runs before the inline rules, which would take the BEGIN line after a label and leave the body.
+    regex: '(?i)-----?\s*BEGIN[ A-Z0-9]*?PRIVATE KEY[\s\S]*'
+    name: 'Unterminated private key'
+  - part: 'contents'
+    regex: '(?i)[A-Za-z0-9+/=\s]{40,}-----\s*END[ A-Z0-9]*?PRIVATE KEY[ A-Z0-9]*?-----'
+    name: 'Orphaned private key body'
+  - part: 'contents'
+    regex: '(?i)-----\s*BEGIN\s+PGP\s+MESSAGE\s*-----[\s\S]*?-----\s*END\s+PGP\s+MESSAGE\s*-----'
+    name: 'Contains a PGP message'
+
+  - part: 'name'
+    regex: '(?i)tokens?(?:[^a-z]|$)'
+    name: 'Token'
+  - part: 'name'
+    regex: '(?i)_pat$|^pat$'
+    name: 'Personal access token'
+  - part: 'name'
+    regex: '(?i)(?:^|[^a-z])keys?$|(?:api|ssh|access|secret|private|signing|auth|app|client|license|encryption|master|deploy|shared|server|jwt|gpg|rsa|account|storage|session|aes|hmac|sdk|service)keys?$|(?:^|[^a-z])key[^a-z]'
+    name: 'Key'
+  - part: 'name'
+    regex: '(?i)secret'
+    name: 'Secret'
+  - part: 'name'
+    regex: '(?i)passw(?:or)?d|passphrase|passcode'
+    name: 'Password'
+  - part: 'name'
+    regex: '(?i)credential'
+    name: 'Credential'
+  - part: 'name'
+    regex: '(?i)(?:^|[^a-z])(?:pass|pwd|dsn|session)$|(?:^|[^a-z])(?:auth|authorization|bearer|hmac|salt|cookie)(?:[^a-z]|$)'
+    name: 'Password, session or connection string'
+  - part: 'name'
+    # BUNDLE_GEMS__EXAMPLE__COM=user:password, as Bundler reads the credentials of a gem source.
+    regex: '(?i)^bundle_.+__.+'
+    name: 'Bundler host credentials'
+  - part: 'name'
+    regex: '(?i)(?:^|[^a-z])webhook(?:[-_]?(?:url|uri))?$'
+    name: 'Webhook URL'
+
+# Inline label rules — the `name` rules above, but matched INSIDE the value: they spot a secret by a
+# label right before it (`token=`, `api_key:`, `"password":`, `--client-secret `) instead of by the
+# value's shape. A label counts when a `:`, `=` or `=>` follows it, or when it is a command line
+# option followed by a space; the value is a quoted string or runs to the next space, comma, semicolon
+# or `&`, and the rest of the line stays. Label, separator and value are on one line: a label with
+# nothing after it does not take the start of the next line, nor a quote that is not closed the lines
+# after it. `key` and `account` are labels only when qualified (`api_key`, `account_id`) or, for
+# `key`, in a URL query (`?key=`): on their own they are ordinary words and the names of ordinary
+# fields. A token, key, password, secret, credential or `_pat` label may end in up to three suffixes
+# that name an environment, a region or a version (envSuffix: NPM_TOKEN_RO, API_KEY_PROD,
+# access_token_v2); any other suffix names a setting (token_type, password_length) and makes it no
+# label.
+#
+# A password or a secret gets more: after `:` or `=` its unquoted value runs to the end of the line, as
+# it may have spaces in it, and a password is also taken after a bare space, as prose puts it
+# ("with password hunter2"). The four rules that do so are `freeform`, for lines only; the bounded ones
+# are `contents`, so they apply to env values too. All of them run after the private-key and PGP blocks
+# above, so that none can take a BEGIN line and leave the body.
+  - part: 'freeform'
+    regex: '(?i)((?:password|passwd|passphrase)(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:toEndOfLine}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_password, substitution]
+    name: 'Inline password'
+  - part: 'freeform'
+    regex: '(?i)(secret(?:[-_]?(?:id|key|access[-_]?key))?(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:toEndOfLine}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_password, substitution]
+    name: 'Inline secret'
+  - part: 'freeform'
+    regex: '(?i)((?:password|passwd|passphrase)[ \t]+(?:(?:is|was)\b[ \t]*[:=]?[ \t]*|[-=]>[ \t]*))${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [prose, neighbour]
+    name: 'Password in prose'
+  - part: 'freeform'
+    regex: '(?i)((?:password|passwd|passphrase)[ \t]+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [prose, neighbour, plain_word]
+    name: 'Password after a space'
+  - part: 'contents'
+    regex: '(?i)((?:(?:password|passwd|passphrase)|secret(?:[-_]?(?:id|key|access[-_]?key))?)(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_password, substitution]
+    name: 'Labelled password'
+  - part: 'contents'
+    regex: '(?i)(key(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*(?:(?:bearer|basic)\s+)?)${value:bounded}'
+    replace: '$1[REDACTED]'
+    before: '(?:(?:^|[^A-Za-z]|-[A-Z])(?i:api|access|secret|private|signing|publish|deployment|subscription|functions|server|gpg|pgp|rsa|jwt|integration|product|user|cipher|crypt|maps|stripe|aws|fcm|store|appcenter|browserstack|auth|app|client|license|encryption|encrypt|deploy|master|session|account|shared|storage|ssh|aes|hmac|sdk|write|service|consumer)|[a-z0-9](?:Api|Access|Secret|Private|Signing|Publish|Deployment|Subscription|Functions|Server|Gpg|Pgp|Rsa|Jwt|Integration|Product|User|Cipher|Crypt|Maps|Stripe|Aws|Fcm|Store|Appcenter|Browserstack|Auth|App|Client|License|Encryption|Encrypt|Deploy|Master|Session|Account|Shared|Storage|Ssh|Aes|Hmac|Sdk|Write|Service|Consumer))[-_. ]?'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'Inline key'
+  - part: 'contents'
+    # ?key=VALUE, &key=VALUE: an API key in a URL query, as Google's APIs and many others take it.
+    regex: '([?&](?i:key)=)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'URL query key'
+  - part: 'contents'
+    regex: '(?i)(account[-_]?id(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'Inline account'
+  - part: 'contents'
+    regex: '(?i)(tokens?(?:(?:${value:envSuffix}){1,3}|[-_.]?(?:value|val|string|str|data|b64|base64|[0-9]+)|\[[^\]\s]*\])?(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*(?:(?:bearer|basic)\s+)?)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'Inline token'
+  - part: 'contents'
+    regex: '(?i)(credentials?(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'Inline credential'
+  - part: 'contents'
+    regex: '(?i)(_pat(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [placeholder, masked, neighbour, code, code_token, substitution]
+    name: 'Inline personal access token'
+  - part: 'contents'
+    # --client-secret VALUE, -token VALUE: a label in the name of an option, and the value after spaces,
+    # tabs or commas. The value is on the option's line, or on the next after a backslash that ends it.
+    regex: '(--?[A-Za-z0-9_.-]*(?i:(?:(?:password|passwd|passphrase)|secret(?:[-_]?(?:id|key|access[-_]?key))?|tokens?|credentials?|_pat|account[-_]?id))(?:[-_.]?(?i:value|val|key|id|string|b64|base64))?(?:\\*["''])?(?:[ \t,]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    before: '(?:^|[\s"''=(\[,])'
+    skipSets: [option, masked, substitution]
+    name: 'Option value'
+  - part: 'contents'
+    # --api-key VALUE, --json_key_data VALUE; not --key, -keystore or --key-file.
+    regex: '(--?[A-Za-z0-9_.-]*[A-Za-z0-9][-_.]?(?i:key)(?:[-_.]?(?i:value|val|id|string|data|b64|base64))?(?:\\*["''])?(?:[ \t,]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    before: '(?:^|[\s"''=(\[,])'
+    skipSets: [option, masked, substitution]
+    name: 'Key option'
+
+  - part: 'contents'
+    # The credential of an Authorization header, whatever its scheme (Bearer, Basic, token, ...) and
+    # however the header is quoted. Only a known scheme may be followed by a line break, or a header
+    # without a scheme would take the first word of the next line. A scheme with several parameters
+    # (a signature, a nonce, a key id) takes the rest of its line. It runs after the inline rules: a header without a scheme would
+    # otherwise take a label that follows it for its credential, and that label's value would be kept.
+    # A credential that is masked already or only a reference to a shell variable is left, and so is
+    # the task of a Gradle module named authorization.
+    regex: '(?i)(Authorization)((?:\\*["''])?[ \t]*(?:=>|[:=])[ \t\["''\\]*)(?:(?:aws4-hmac-sha256|oauth|digest|hawk)(?:\\?\s)+[^\n]+|(?:(?:bearer|basic|token|negotiate|ntlm)(?:\\?\s)+(?:\\*["''])?|[a-z][a-z0-9_-]*(?:\\?[ \t])+(?:\\*["''])?)?[^\s"'',]+)'
+    name: 'Authorization header'
+    replace: '$1$2[REDACTED]'
+    skip: '^(?i:authorization)(?:[^A-Za-z0-9]*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?["'']?(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["'']?$|:(?:[a-z][A-Za-z_-]*:)*(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)(?:\s+[A-Z-]+)?$)'
+
+# Token shapes of widely used providers.
+  - part: 'contents'
+    regex: '(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})'
+    name: 'GitHub token'
+  - part: 'contents'
+    regex: 'gl(?:pat|dt|rt|cbt|ptt|ft|soat|agent)-[A-Za-z0-9_.-]{20,}'
+    name: 'GitLab token'
+  - part: 'contents'
+    regex: 'npm_[A-Za-z0-9]{36,}'
+    name: 'npm token'
+  - part: 'contents'
+    regex: 'pypi-AgE[A-Za-z0-9_-]{50,}'
+    name: 'PyPI token'
+  - part: 'contents'
+    regex: '\bsk-(?:proj|ant|svcacct|admin)-[A-Za-z0-9_-]{20,}'
+    name: 'OpenAI or Anthropic API key'
+  - part: 'contents'
+    regex: 'dckr_pat_[A-Za-z0-9_-]{20,}'
+    name: 'Docker Hub token'
+  - part: 'contents'
+    regex: 'hf_[A-Za-z0-9]{30,}'
+    name: 'Hugging Face token'
+  - part: 'contents'
+    regex: 'shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}'
+    name: 'Shopify token'
+  - part: 'contents'
+    regex: 'GOCSPX-[A-Za-z0-9_-]{28}'
+    name: 'Google OAuth client secret'
+  - part: 'contents'
+    # User and account API tokens, the global API key and Access service token secrets.
+    regex: '\bcf(?:k|ut|at|ast)_[A-Za-z0-9_-]{40,}'
+    name: 'Cloudflare API token'
+  - part: 'contents'
+    regex: '\bv1\.0-[0-9a-f]{24}-[0-9a-f]{146}'
+    name: 'Cloudflare Origin CA key'
+  - part: 'contents'
+    # A client secret of a Microsoft Entra (Azure AD) application: three characters, a digit, Q~.
+    regex: '(^|[^A-Za-z0-9_~.-])[A-Za-z0-9_~.-]{3}[0-9]Q~[A-Za-z0-9_~.-]{31,34}'
+    replace: '$1[REDACTED]'
+    name: 'Azure client secret'
+  - part: 'contents'
+    # The key or signature of an Azure Storage, Service Bus or Event Hubs connection string.
+    regex: '(?i)((?:AccountKey|SharedAccessKey|SharedAccessSignature)=)[^;\s"'']+'
+    replace: '$1[REDACTED]'
+    name: 'Azure connection string key'
+  - part: 'contents'
+    regex: '(^|[^A-Za-z0-9/_-])1//0[A-Za-z0-9_-]{40,}'
+    replace: '$1[REDACTED]'
+    name: 'Google OAuth refresh token'
+  - part: 'contents'
+    regex: '\btskey-[a-z]+-[A-Za-z0-9]+-[A-Za-z0-9]+'
+    name: 'Tailscale key'
+  - part: 'contents'
+    regex: '\b(?:sdk|api|mob)-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
+    name: 'LaunchDarkly key'
+  - part: 'contents'
+    regex: '\bwhsec_[A-Za-z0-9+/=_-]{24,}'
+    name: 'Stripe webhook secret'
+  - part: 'contents'
+    regex: '\bgl(?:sa|c)_[A-Za-z0-9_=+/-]{20,}'
+    name: 'Grafana token'
+  - part: 'contents'
+    regex: '\bNR(?:AK|II)-[A-Za-z0-9_-]{20,}'
+    name: 'New Relic key'
+  - part: 'contents'
+    regex: '\bpat-[a-z]{2}[0-9]-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
+    name: 'HubSpot private app token'
+  - part: 'contents'
+    regex: '\bsk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}\b'
+    name: 'OpenAI legacy API key'
+  - part: 'contents'
+    regex: '\b(?:live|test)_[A-Za-z0-9]{28,}\b'
+    skip: '^(?:live|test)_(?:[A-Za-z]+|[a-z0-9]+(?:[A-Z][a-z]{2,}){3,}[A-Za-z0-9]*)$'
+    name: 'Chargebee API key'
+
+# Passwords given to a command or held in a connection string.
+  - part: 'contents'
+    regex: '(\b(?:docker|podman|registry|az)["'']?\s+["'']?login\b[^\n]*?\s["'']?-p(?:\\*["''])?(?:[ \t,]|\\\n)*)${value:argument}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'Docker login password'
+  - part: 'contents'
+    # The first -u, --user or --proxy-user of a curl command; the rule below takes the last, as a
+    # command that signs in to a proxy as well has two. --user-agent is neither.
+    regex: '(\bcurl\b[^\n]*?\s(?:-[A-Za-z]*[uU](?:[ \t=]|\\\n)*|--(?:proxy-)?user(?:[ \t=]|\\\n)+))${value:argument}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'curl user password'
+  - part: 'contents'
+    regex: '(\bcurl\b[^\n]*\s(?:-[A-Za-z]*[uU](?:[ \t=]|\\\n)*|--(?:proxy-)?user(?:[ \t=]|\\\n)+))${value:argument}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'curl last user password'
+  - part: 'contents'
+    # jarsigner, keytool and apksigner.
+    regex: '(?i)(-{1,2}(?:(?:src|dest)?(?:store|key)pass|ks-pass|key-pass)(?:\\*["''])?(?:[ \t=,]|\\\n)+(?:pass:)?)${value:argument}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'Keystore password option'
+  - part: 'contents'
+    # user:password@tcp(host:port)/db, which has no scheme for the URL rule to go by.
+    regex: '([A-Za-z0-9._-]+:)\S+(@(?:tcp|unix|udp)\()'
+    replace: '$1[REDACTED]$2'
+    name: 'Password in a DSN'
+  - part: 'contents'
+    # aws configure set aws_secret_access_key VALUE, npm config set //registry/:_authToken VALUE.
+    regex: '(\b(?:configure|config)\s+set\s+\S*(?i:key|token|secret|password)\S*(?:[ \t]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'Config set command'
+
+# What the tools of a mobile build are given a secret with.
+  - part: 'contents'
+    # security unlock-keychain -p, security import -P.
+    regex: '(\bsecurity["'']?\s+["'']?(?:unlock-keychain|create-keychain|set-keychain-password|import|export)\b[^\n]*?\s["'']?-[pP](?:\\*["''])?(?:[ \t,]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'Keychain password'
+  - part: 'contents'
+    regex: '(\bsecurity["'']?\s+["'']?set-key-partition-list\b[^\n]*?\s["'']?-k(?:\\*["''])?(?:[ \t,]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'Keychain partition list password'
+  - part: 'contents'
+    regex: '(\baltool\b[^\n]*?\s["'']?-p(?:\\*["''])?(?:[ \t,]|\\\n)+)${value:shellWord}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'altool password'
+  - part: 'contents'
+    regex: '(-pass(?:in|out)(?:[ \t]|\\\n)+pass:)${value:argument}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'OpenSSL password argument'
+  - part: 'contents'
+    # -passin "pass:VALUE": the quotes are around the whole argument, which is replaced with them.
+    regex: '(-pass(?:in|out)(?:[ \t]|\\\n)+)(?:\$?\\*"pass:(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?|\$?\\*''pass:[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|,?[^\s"''\\,;&)\]}])*)?)'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'OpenSSL quoted password argument'
+  - part: 'contents'
+    # <key>…Key</key><string>VALUE</string>, as in an Info.plist.
+    regex: '(?i)(<key>[^<]*(?:key|token|secret|password)[^<]*</key>\s*<string>)(?:[^<]|<(?:hmac|sha256)@[0-9a-f]{8}>)+'
+    replace: '$1[REDACTED]'
+    name: 'Property list secret'
+  - part: 'contents'
+    regex: '(?i)(<string\s+name="[^"]*(?:key|token|secret|password)[^"]*"[^>]*>)(?:[^<]|<(?:hmac|sha256)@[0-9a-f]{8}>)+'
+    replace: '$1[REDACTED]'
+    name: 'Android resource secret'
+  - part: 'contents'
+    regex: '(?i)(android:name="[^"]*(?:key|token|secret|password)[^"]*"\s+android:value=")[^"]+'
+    replace: '$1[REDACTED]'
+    name: 'Android manifest secret'
+  - part: 'contents'
+    regex: '(\b_auth[ \t]*=[ \t]*)${value:bounded}'
+    replace: '$1[REDACTED]'
+    skipSets: [masked]
+    name: 'npm legacy auth'
+  - part: 'contents'
+    regex: '\b[st]k\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}'
+    name: 'Mapbox secret token'
+  - part: 'contents'
+    regex: '\bsntry[su]_[A-Za-z0-9_=+/-]{30,}'
+    name: 'Sentry auth token'
+
+  - part: 'contents'
+    regex: 'xox[abeoprs]-[A-Za-z0-9-]{10,}|xapp-[0-9]-[A-Za-z0-9-]{10,}'
+    name: 'Slack token'
+
+# Rules taken from, or based on, https://github.com/deepfence/SecretScanner (MIT licence, Copyright (c)
+# 2020 deepfence; the NOTICE file at the root of the repository has its text).
+
+  - part: 'contents'
+    regex: '(A3T[A-Z0-9]|AKIA|AGPA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}'
+    name: 'AWS Access Key ID Value'
+  - part: 'contents'
+    regex: "((\\\"|'|`)?((?i)aws)?_?((?i)access)_?((?i)key)?_?((?i)id)?(\\\"|'|`)?(\\s{0,50})?(:|=>|=)(\\s{0,50})?(\\\"|'|`)?(A3T[A-Z0-9]|AKIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA|ASIA)[A-Z0-9]{16}(\\\"|'|`)?)"
+    name: 'AWS Access Key ID'
+  - part: 'contents'
+    regex: "((\\\"|'|`)?((?i)aws)?_?((?i)account)_?((?i)id)?(\\\"|'|`)?(\\s{0,50})?(:|=>|=)(\\s{0,50})?(\\\"|'|`)?[0-9]{4}-?[0-9]{4}-?[0-9]{4}(\\\"|'|`)?)"
+    name: 'AWS Account ID'
+  - part: 'contents'
+    regex: "((\\\"|'|`)?((?i)aws)?_?((?i)secret)_?((?i)access)?_?((?i)key)?_?((?i)id)?(\\\"|'|`)?(\\s{0,50})?(:|=>|=)(\\s{0,50})?(\\\"|'|`)?[A-Za-z0-9/+=]{40}(\\\"|'|`)?)"
+    name: 'AWS Secret Access Key'
+  - part: 'contents'
+    regex: '(?i)(session_?token["''`]?\s*(?:=>|==|[:?+]=|[:=])\s*["''`]?)[A-Za-z0-9/+=]{100,}'
+    replace: '$1[REDACTED]'
+    name: 'AWS Session Token'
+  - part: 'contents'
+    # The tokens of STS start with one of these.
+    regex: '\b(?:IQoJb3JpZ2lu|FwoGZXIvYXdz|FQoGZXIvYXdz)[A-Za-z0-9/+=]{80,}'
+    name: 'AWS session token by its prefix'
+  - part: 'contents'
+    regex: "(?i)artifactory.{0,50}(\\\"|'|`)?[a-zA-Z0-9=]{112}(\\\"|'|`)?"
+    name: 'Artifactory'
+  - part: 'contents'
+    regex: "(?i)codeclima.{0,50}(\\\"|'|`)?[0-9a-f]{64}(\\\"|'|`)?"
+    name: 'CodeClimate'
+  - part: 'contents'
+    regex: 'EAACEdEose0cBA[0-9A-Za-z]+'
+    name: 'Facebook access token'
+  - part: 'contents'
+    regex: '(?:r|s)k_(?:live|test)_[0-9a-zA-Z]{24,}'
+    name: 'Stripe API key'
+  - part: 'contents'
+    regex: '[0-9]+-[0-9A-Za-z_]{32}\.apps\.googleusercontent\.com'
+    name: 'Google OAuth Key'
+  - part: 'contents'
+    regex: 'AIza[0-9A-Za-z_-]{35}'
+    name: 'Google Cloud API Key'
+  - part: 'contents'
+    regex: 'ya29\.[0-9A-Za-z_-]+'
+    name: 'Google OAuth Access Token'
+  - part: 'contents'
+    regex: 'sq0atp-[0-9A-Za-z\-_]{22}'
+    name: 'Square Access Token'
+  - part: 'contents'
+    regex: 'sq0csp-[0-9A-Za-z\-_]{43}'
+    name: 'Square OAuth Secret'
+  - part: 'contents'
+    regex: 'access_token\$production\$[0-9a-z]{16}\$[0-9a-f]{32}'
+    name: 'PayPal/Braintree Access Token'
+  - part: 'contents'
+    regex: 'amzn\.mws\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+    name: 'Amazon MWS Auth Token'
+  - part: 'contents'
+    regex: '\bSK[0-9a-fA-F]{32}\b'
+    name: 'Twilio API Key'
+  - part: 'contents'
+    regex: 'SG\.[0-9A-Za-z\-_]{22}\.[0-9A-Za-z\-_]{43}'
+    name: 'SendGrid API Key'
+  - part: 'contents'
+    regex: '(^|[^A-Za-z0-9_-])key-[0-9a-zA-Z]{32}\b'
+    replace: '$1[REDACTED]'
+    name: 'MailGun API Key'
+  - part: 'contents'
+    regex: '[0-9a-f]{32}-us[0-9]{1,2}'
+    name: 'MailChimp API Key'
+  - part: 'contents'
+    regex: '(sshpass\s+(?:-[A-Za-z]\S*\s+)*-p(?:[ \t]|\\\n)*)(?:''[^'']*''|"(?:\\.|[^"\\])*"|\\.|[^\s''"\\]|["''])+'
+    replace: '$1[REDACTED]'
+    name: 'SSH Password'
+  - part: 'contents'
+    regex: '(https://outlook\.office\.com/webhook/[0-9a-f-]{36}@)'
+    name: 'Outlook team'
+  - part: 'contents'
+    regex: '(?i)(\bsauce[a-z0-9_.-]{0,30}["'']?\s*(?:=>|==|[:?+]=|[:=])\s*["'']?)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
+    replace: '$1[REDACTED]'
+    name: 'Sauce Token'
+  - part: 'contents'
+    regex: 'https://hooks\.slack\.com/services/T[a-zA-Z0-9_]{8,}/B[a-zA-Z0-9_]{8,}/[a-zA-Z0-9_]{24,}'
+    name: 'Slack Webhook'
+  - part: 'contents'
+    regex: '(?i)(sonar[a-z0-9_.-]{0,30}["'']?(?:\s*(?:=>|[:=])\s*|\s+)["'']?)(?:sq[uap]_)?[0-9a-f]{40}\b'
+    replace: '$1[REDACTED]'
+    name: 'SonarQube token'
+  - part: 'contents'
+    regex: '([\w+]{1,24})(://)([^$<]{1})([^\s";]{1,}):([^$<]{1})([^\s";/]{1,})@[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,24}([^\s]+)'
+    name: 'Username and password in URI'
+  - part: 'contents'
+    regex: '(?i)(username|user)=?([^$<]{1})([^\s\\\";]{1,})(;|,|:)?(password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*)(?:[;,:]?(?:password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*))*'
+    name: 'Username and password in file'
+  - part: 'contents'
+    regex: 'oy2[a-z0-9]{43}'
+    name: 'NuGet API Key'
+  - part: 'contents'
+    regex: "(?i)appid=(\\\"|'|`)?[0-9a-f]{32}(\\\"|'|`)?"
+    name: 'OpenWeather API Key'
+  - part: 'contents'
+    regex: 'hawk\.[0-9A-Za-z\-_]{20}\.[0-9A-Za-z\-_]{20}'
+    name: 'StackHawk API Key'
+  - part: 'contents'
+    regex: 'define(.{0,20})?(DB_CHARSET|NONCE_SALT|LOGGED_IN_SALT|AUTH_SALT|NONCE_KEY|DB_HOST|DB_PASSWORD|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|DB_NAME|DB_USER)(.{0,20})?[''|"].{10,120}[''|"]'
+    name: 'WP-Config'
+  - part: 'contents'
+    regex: '(?i)(aws_access_key_id|aws_secret_access_key)(.{0,20})?=.[0-9a-zA-Z\/+]{20,40}'
+    name: 'AWS cred file info'
+  - part: 'contents'
+    regex: '(?i)(\b(?:facebook|fb)[a-z0-9_.-]{0,30}["'']?\s*(?:=>|==|[:?+]=|[:=])\s*)["''][0-9a-f]{32}["'']'
+    replace: '$1[REDACTED]'
+    name: 'Facebook Secret Key'
+  - part: 'contents'
+    regex: '(?i)(\btwitter[a-z0-9_.-]{0,30}["'']?\s*(?:=>|==|[:?+]=|[:=])\s*)["''][0-9a-z]{35,44}["'']'
+    replace: '$1[REDACTED]'
+    name: 'Twitter Secret Key'
+  - part: 'contents'
+    regex: '(?i)(\bgithub[a-z0-9_.-]{0,30}["'']?\s*(?:=>|==|[:?+]=|[:=])\s*)["''][0-9a-z]{35,40}["'']'
+    replace: '$1[REDACTED]'
+    name: 'Github Key'
+  - part: 'contents'
+    regex: '(?i)(\blinkedin[a-z0-9_.-]{0,30}["'']?\s*(?:=>|==|[:?+]=|[:=])\s*)["''][0-9a-z]{16}["'']'
+    replace: '$1[REDACTED]'
+    name: 'LinkedIn Secret Key'

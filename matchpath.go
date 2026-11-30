@@ -1,0 +1,531 @@
+package redactor
+
+import (
+	"regexp"
+	"regexp/syntax"
+	"slices"
+	"strings"
+	"unicode/utf8"
+)
+
+// matchPath is a cheaper way to run a signature's regexp that gives the same results.
+type matchPath struct {
+	// re is the regexp the path was derived from; a signature whose regexp was replaced since runs the
+	// regexp itself.
+	re *regexp.Regexp
+	// core matches a string exactly when re does: re without the leading and trailing parts that can
+	// match the empty string, like the `.*` around a freeform rule's keyword.
+	core *regexp.Regexp
+	// onePass is set when the groups of a match found in the whole string are the ones re finds in the
+	// match alone, so a replacement needs one search instead of one per match.
+	onePass bool
+}
+
+func newMatchPath(re *regexp.Regexp) *matchPath {
+	tree, err := syntax.Parse(re.String(), syntax.Perl)
+	if err != nil {
+		return nil
+	}
+
+	p := &matchPath{re: re, core: re, onePass: !hasAssertion(tree) && !re.MatchString("")}
+
+	if core := strip(tree); core != nil && core != tree {
+		if c, err := regexp.Compile(core.String()); err == nil {
+			p.core = c
+		}
+	}
+
+	return p
+}
+
+func (sig *Signature) path() *matchPath {
+	if p := sig.match; p != nil && p.re == sig.CompiledRegex {
+		return p
+	}
+
+	return nil
+}
+
+// matches reports whether the signature's regexp matches s.
+func (sig *Signature) matches(s string) bool {
+	if p := sig.path(); p != nil {
+		return p.core.MatchString(s)
+	}
+
+	return sig.CompiledRegex.MatchString(s)
+}
+
+// strip removes the leading and trailing parts of a concatenation that can match the empty string,
+// and the groups around what is left.
+func strip(re *syntax.Regexp) *syntax.Regexp {
+	for {
+		switch re.Op { //nolint:exhaustive // only groups and concatenations have parts to strip
+		case syntax.OpCapture:
+			re = re.Sub[0]
+
+			continue
+		case syntax.OpConcat:
+			subs := re.Sub
+			for len(subs) > 0 && optional(subs[0]) {
+				subs = subs[1:]
+			}
+
+			for len(subs) > 0 && optional(subs[len(subs)-1]) {
+				subs = subs[:len(subs)-1]
+			}
+
+			switch {
+			case len(subs) == 0:
+				return nil
+			case len(subs) == 1:
+				re = subs[0]
+
+				continue
+			case len(subs) < len(re.Sub):
+				re = &syntax.Regexp{Op: syntax.OpConcat, Flags: re.Flags, Sub: subs}
+			}
+		}
+
+		return re
+	}
+}
+
+// optional reports whether re matches the empty string whatever surrounds it.
+func optional(re *syntax.Regexp) bool {
+	switch re.Op { //nolint:exhaustive // any other node consumes text or asserts something about it
+	case syntax.OpStar, syntax.OpQuest, syntax.OpEmptyMatch:
+		return true
+	case syntax.OpRepeat:
+		return re.Min == 0 || optional(re.Sub[0])
+	case syntax.OpCapture, syntax.OpPlus:
+		return optional(re.Sub[0])
+	case syntax.OpConcat:
+		return !slices.ContainsFunc(re.Sub, func(sub *syntax.Regexp) bool { return !optional(sub) })
+	case syntax.OpAlternate:
+		return slices.ContainsFunc(re.Sub, optional)
+	}
+
+	return false
+}
+
+// hasAssertion reports whether re asserts something about the text around a position, which can
+// hold differently in a match taken out of its string.
+func hasAssertion(re *syntax.Regexp) bool {
+	switch re.Op { //nolint:exhaustive // only these look outside the text they match
+	case syntax.OpBeginLine, syntax.OpEndLine, syntax.OpBeginText, syntax.OpEndText,
+		syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return true
+	}
+
+	return slices.ContainsFunc(re.Sub, hasAssertion)
+}
+
+const placeholderPattern = `<(?:hmac|sha256)@[0-9a-f]{8}>`
+
+// alreadyRedacted matches text that is nothing but placeholders, of this format or the earlier one, and
+// the punctuation that may surround a value. The scheme of an Authorization header may come first.
+var alreadyRedacted = regexp.MustCompile(`^(?i:(?:bearer|basic|token|digest|negotiate|ntlm|oauth)\s+)?` +
+	`[\s"'\\\[\]{}(),;]*(?:` + placeholderPattern + `[\s"'\\\[\]{}(),;]*)+$`)
+
+// userName matches the user name in front of the password of a URL.
+var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
+
+// anyPlaceholder matches a placeholder, in which a declared secret is not looked for.
+var anyPlaceholder = regexp.MustCompile(placeholderPattern)
+
+// replacesOnlyPlaceholders reports whether the part of the match m of s that the signature would put
+// a placeholder in place of is already placeholders. Such a match is left as it is: redacting it again
+// would only change placeholders that were made elsewhere, by an earlier version or with another key.
+func (sig *Signature) replacesOnlyPlaceholders(s string, m []int) bool {
+	found := s[m[0]:m[1]]
+	if !strings.Contains(found, RedactedMarker) && !strings.Contains(found, LegacyRedactedMarker) {
+		return false
+	}
+
+	start, end, ok := sig.replaced(s, m)
+	if !ok {
+		return false
+	}
+
+	rest := s[start:end]
+
+	// In the credentials of a URL a user name may stand before a redacted password.
+	if end < m[1] && s[end:m[1]] == "@" {
+		rest = rest[len(userName.FindString(rest)):]
+	}
+
+	return alreadyRedacted.MatchString(rest)
+}
+
+// replaced returns where in s the part of the match m (with its groups) is that [REDACTED] stands
+// for: the match without what the Replace template keeps before and after it. It is not ok when
+// what the template keeps is not what the match starts and ends with.
+func (sig *Signature) replaced(s string, m []int) (int, int, bool) {
+	if sig.Replace == "" {
+		return m[0], m[1], true
+	}
+
+	before, after, _ := strings.Cut(sig.Replace, "[REDACTED]")
+	head := sig.CompiledRegex.ExpandString(nil, before, s, m)
+	tail := sig.CompiledRegex.ExpandString(nil, after, s, m)
+	found := s[m[0]:m[1]]
+
+	if len(head)+len(tail) > len(found) || found[:len(head)] != string(head) || found[len(found)-len(tail):] != string(tail) {
+		return m[0], m[1], false
+	}
+
+	return m[0] + len(head), m[1] - len(tail), true
+}
+
+const placeholderMark = "\x00placeholder\x00"
+
+// standsFor is where in found the part is that [REDACTED] stands for when the regexp does not match
+// all of found on its own: found without what the Replace template, filled in on found, keeps before
+// and after the placeholder. It is all of found, and not ok, when that can't be told.
+func (sig *Signature) standsFor(found string) (int, int, bool) {
+	if sig.Replace == "" {
+		return 0, len(found), true
+	}
+
+	filled := sig.CompiledRegex.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", placeholderMark, 1))
+
+	head, tail, ok := strings.Cut(filled, placeholderMark)
+	if !ok || !strings.HasPrefix(found, head) || !strings.HasSuffix(found[len(head):], tail) {
+		return 0, len(found), false
+	}
+
+	return len(head), len(found) - len(tail), true
+}
+
+// unquote takes off one pair of matching quotes around a value, escaped ones included, so that
+// `token="abc"`, `token=abc`, `\"token\":\"abc\"` and the declared secret abc have one placeholder.
+func unquote(value string) string {
+	n := len(value)
+	if n >= 4 && value[0] == '\\' && (value[1] == '"' || value[1] == '\'') && value[n-2] == '\\' && value[n-1] == value[1] {
+		return value[2 : n-2]
+	}
+
+	if n >= 2 && (value[0] == '"' || value[0] == '\'') && value[n-1] == value[0] {
+		return value[1 : n-1]
+	}
+
+	return value
+}
+
+// hasLabel reports whether the signature keeps a label, its first group, in front of the value it
+// replaces. Such a value is left alone when it is only a reference to a shell variable.
+func (sig *Signature) hasLabel() bool {
+	return sig.Part == PartFreeform || strings.HasPrefix(sig.Replace, "$1[REDACTED]") ||
+		strings.HasPrefix(sig.Replace, "${1}[REDACTED]")
+}
+
+// keepsWhole is replacesOnlyPlaceholders for a match taken out of its string.
+func (sig *Signature) keepsWhole(found string) bool {
+	m := sig.CompiledRegex.FindStringSubmatchIndex(found)
+
+	return m != nil && m[0] == 0 && m[1] == len(found) && sig.replacesOnlyPlaceholders(found, m)
+}
+
+// beforeWindow is how far back a signature's Before may look.
+const beforeWindow = 32
+
+// follows reports whether what stands before the match starting at start is what the signature's
+// Before asks for.
+func (sig *Signature) follows(s string, start int) bool {
+	return sig.before == nil || sig.before.MatchString(s[max(0, start-beforeWindow):start])
+}
+
+// skips reports whether what the match would have replaced is something the signature's Skip says to
+// leave: rest is the match without the label its Replace keeps.
+func (sig *Signature) skips(rest string) bool {
+	return sig.skip != nil && sig.skip.MatchString(rest) || sig.skipSets != nil && sig.skipSets.MatchString(rest)
+}
+
+// labelSearch finds the matches of a signature with a Before by their label, which is cheap to find and
+// to reject, where the whole regexp would read a rejected match to its end each time.
+type labelSearch struct {
+	re *regexp.Regexp
+	// label is the group the regexp begins with, and anchored the regexp at the start of a string.
+	label, anchored *regexp.Regexp
+}
+
+// newLabelSearch returns nil for a regexp that does not begin with its first group, or whose first
+// group can be empty.
+func newLabelSearch(re *regexp.Regexp) *labelSearch {
+	tree, err := syntax.Parse(re.String(), syntax.Perl)
+	if err != nil || tree.Op != syntax.OpConcat || tree.Sub[0].Op != syntax.OpCapture || tree.Sub[0].Cap != 1 {
+		return nil
+	}
+
+	label, err := regexp.Compile(tree.Sub[0].String())
+	if err != nil || label.MatchString("") {
+		return nil
+	}
+
+	anchored, err := regexp.Compile(`\A(?:` + re.String() + `)`)
+	if err != nil {
+		return nil
+	}
+
+	return &labelSearch{re: re, label: label, anchored: anchored}
+}
+
+// leadsWithAssertion reports whether re may assert something about the text before a match at its
+// very start (^, \b, \B), which a search that starts in the middle of a string gets wrong.
+func leadsWithAssertion(re *syntax.Regexp) bool {
+	switch re.Op { //nolint:exhaustive // any other node consumes text or looks ahead only
+	case syntax.OpBeginLine, syntax.OpBeginText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+		return true
+	case syntax.OpCapture, syntax.OpStar, syntax.OpPlus, syntax.OpQuest, syntax.OpRepeat:
+		return leadsWithAssertion(re.Sub[0])
+	case syntax.OpAlternate:
+		return slices.ContainsFunc(re.Sub, leadsWithAssertion)
+	case syntax.OpConcat:
+		for _, sub := range re.Sub {
+			if leadsWithAssertion(sub) {
+				return true
+			}
+
+			if !optional(sub) {
+				return false
+			}
+		}
+	}
+
+	return false
+}
+
+// matchesAfterBefore returns the matches of a signature with a Before, with their groups if asked to,
+// at most limit of them unless it is negative. After a match Before rejects the search goes on where
+// its label ends, or one character after its start when the regexp does not begin with a label.
+func (sig *Signature) matchesAfterBefore(s string, groups bool, limit int) [][]int {
+	search := sig.labels
+	if search == nil || search.re != sig.CompiledRegex {
+		return sig.matchesAfterBeforeUnlabelled(s, groups, limit)
+	}
+
+	var matches [][]int
+
+	for from := 0; from < len(s) && len(matches) != limit; {
+		label := search.label.FindStringIndex(s[from:])
+		if label == nil {
+			break
+		}
+
+		start := from + label[0]
+		_, width := utf8.DecodeRuneInString(s[start:])
+
+		if !sig.follows(s, start) {
+			from = max(from+label[1], start+width)
+
+			continue
+		}
+
+		var m []int
+		if groups {
+			m = search.anchored.FindStringSubmatchIndex(s[start:])
+		} else {
+			m = search.anchored.FindStringIndex(s[start:])
+		}
+
+		if m == nil {
+			from = start + width
+
+			continue
+		}
+
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += start
+			}
+		}
+
+		matches = append(matches, m)
+		from = max(m[1], start+width)
+	}
+
+	return matches
+}
+
+// matchesAfterBeforeUnlabelled is matchesAfterBefore for a regexp that does not begin with a label.
+// It reads every rejected match to its end, so a line of them nested in each other costs its length
+// for each.
+func (sig *Signature) matchesAfterBeforeUnlabelled(s string, groups bool, limit int) [][]int {
+	var matches [][]int
+
+	for from := 0; from < len(s) && len(matches) != limit; {
+		var m []int
+		if groups {
+			m = sig.CompiledRegex.FindStringSubmatchIndex(s[from:])
+		} else {
+			m = sig.CompiledRegex.FindStringIndex(s[from:])
+		}
+
+		if m == nil {
+			break
+		}
+
+		for i := range m {
+			if m[i] >= 0 {
+				m[i] += from
+			}
+		}
+
+		_, width := utf8.DecodeRuneInString(s[m[0]:])
+		next := m[0] + max(width, 1)
+
+		if sig.follows(s, m[0]) {
+			matches = append(matches, m)
+			from = max(m[1], next)
+		} else {
+			from = next
+		}
+	}
+
+	return matches
+}
+
+func (sig *Signature) allMatches(s string, groups bool) [][]int {
+	switch {
+	case sig.before != nil:
+		return sig.matchesAfterBefore(s, groups, -1)
+	case groups:
+		return sig.CompiledRegex.FindAllStringSubmatchIndex(s, -1)
+	default:
+		return sig.CompiledRegex.FindAllStringIndex(s, -1)
+	}
+}
+
+// replaceAllMatches replaces every match of the signature in s with its placeholder, and tells t
+// (when not nil) where it put each.
+func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) string {
+	if path := sig.path(); path != nil && path.onePass {
+		return replaceInOnePass(sig, s, p, t)
+	}
+
+	matches := sig.allMatches(s, false)
+	if matches == nil {
+		return s
+	}
+
+	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
+	last := 0
+
+	for _, m := range matches {
+		found := s[m[0]:m[1]]
+		out, start, end, copies := sig.replaceFound(found, p)
+
+		if out != found {
+			t.add(m[0]+start, m[0]+end, len(out)-start-(len(found)-end), copies)
+		}
+
+		b = append(b, s[last:m[0]]...)
+		b = append(b, out...)
+		last = m[1]
+	}
+
+	return string(append(b, s[last:]...))
+}
+
+// replaceFound is what a match becomes, with its groups taken from the match on its own, where in
+// found the part is that the placeholder took the place of, and whether what took its place may have
+// a copy of some of that part in it: it may when what the template keeps is not what found starts and
+// ends with, and that part is then all of found.
+func (sig *Signature) replaceFound(found string, p placeholders) (string, int, int, bool) {
+	// A match whose value is a bare shell variable reference carries no literal secret — leave it
+	// intact instead of over-redacting.
+	rest := found
+
+	if sig.hasLabel() {
+		if m := sig.CompiledRegex.FindStringSubmatch(found); len(m) > 1 {
+			rest = found[len(m[1]):]
+
+			if shellVarRef.MatchString(rest) {
+				return found, 0, 0, false
+			}
+		}
+	}
+
+	if sig.skips(rest) {
+		return found, 0, 0, false
+	}
+
+	m := sig.CompiledRegex.FindStringSubmatchIndex(found)
+	whole := m != nil && m[0] == 0 && m[1] == len(found)
+
+	if whole && sig.replacesOnlyPlaceholders(found, m) {
+		return found, 0, 0, false
+	}
+
+	var start, end int
+
+	var ok bool
+	if whole {
+		start, end, ok = sig.replaced(found, m)
+	} else {
+		start, end, ok = sig.standsFor(found)
+	}
+
+	replace := p.of(unquote(found[start:end]))
+	if sig.Replace == "" {
+		return replace, 0, len(found), false
+	}
+
+	return sig.CompiledRegex.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", replace, 1)), start, end, !ok
+}
+
+// replaceInOnePass is what replaceAllMatches does, with the matches and their groups taken from one search.
+func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) string {
+	matches := sig.allMatches(s, true)
+	if matches == nil {
+		return s
+	}
+
+	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
+	last := 0
+
+	for _, m := range matches {
+		found := s[m[0]:m[1]]
+		b = append(b, s[last:m[0]]...)
+		last = m[1]
+
+		// Group 1 is taken as it was from the match alone: its length from the match start, and empty
+		// when it did not take part.
+		if sig.hasLabel() && len(m) > 3 {
+			group := 0
+			if m[2] >= 0 {
+				group = m[3] - m[2]
+			}
+
+			if shellVarRef.MatchString(found[group:]) || sig.skips(found[group:]) {
+				b = append(b, found...)
+
+				continue
+			}
+		} else if sig.skips(found) {
+			b = append(b, found...)
+
+			continue
+		}
+
+		if sig.replacesOnlyPlaceholders(s, m) {
+			b = append(b, found...)
+
+			continue
+		}
+
+		start, end, ok := sig.replaced(s, m)
+		replace := p.of(unquote(s[start:end]))
+		before := len(b)
+
+		if sig.Replace == "" {
+			b = append(b, replace...)
+		} else {
+			b = sig.CompiledRegex.ExpandString(b, strings.Replace(sig.Replace, "[REDACTED]", replace, 1), s, m)
+		}
+
+		t.add(start, end, len(b)-before-(start-m[0])-(m[1]-end), !ok)
+	}
+
+	return string(append(b, s[last:]...))
+}
