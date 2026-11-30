@@ -92,9 +92,18 @@ Other behaviour worth knowing:
   that begins with a Gradle verb (`password: testPassword`, `password: checkMate`), and after a
   token, a key or a credential a Gradle task word behind a colon (`credentials: admin:test`).
 - **A value that is already masked is left alone**: `[REDACTED]`, `****`, `<unset>`, when nothing
-  is glued to it. After a password or a secret, which take the rest of the line, a mask is left
+  is glued to it. So is the entry of an env dump that follows a label with no value of its own:
+  `DEPLOY_TOKEN: BUILD_STATUS:0`, `ssh_rsa_private_key: working_dir:/bitrise/src`,
+  `API_KEY: NIX_PROFILES:/nix/profiles`, `DEPLOY_TOKEN: DOCKER_TOKEN:[REDACTED]`. After a password or a secret, which take the rest of the line, a mask is left
   when what follows it has no digit and no double quote in it, or is the rest of an env dump
   (`PASSWORD:[REDACTED] BUILD_NUMBER:6810 CI:true`); `<unset>` when nothing follows it.
+- **A provider token is not taken from inside a longer string.** The GitHub, GitLab, npm and Hugging
+  Face tokens are taken when what stands before their prefix is not a
+  letter, a digit or one of `_~+/-`, so a prefix that stands by chance in a compilation cache key of
+  Xcode (`0~7yPI…hf_…==`) is kept; one after `=`, `:`, a space or a quote is taken. A Hugging Face
+  token is `hf_` and 34 letters and digits. One that follows a slash is taken in the credentials of a
+  URL (`https://ghp_…@github.com`) and kept anywhere else.
+- **A path to a file after an `Authorization` label is kept** (`grep -F -- authorization= /root/.bazelrc`).
 - **A value that is a shell variable reference is left alone.** `--token "$TOKEN"`,
   `Authorization: Bearer $TOKEN` and `--token $(cat token.txt)` hold no secret and are kept readable.
   So is a literal password that looks like a reference (`--password $Up3rSecret`). In single
@@ -131,10 +140,15 @@ Other behaviour worth knowing:
   `release`, `current`, `before` or `after` (`MERGE_BASE`, `SENTRY_RELEASE`) keeps a value that is
   nothing but a commit hash, 40 or 64 hexadecimal digits, and no other. A key that says its value
   is encoded (`…_BASE64`, `…_B64`) names no hash, whatever else is in it: `BUILD_CERTIFICATE_BASE64`
-  holds a private key. A UUID is never taken for a secret, nor is a path that starts with a slash.
-  In a relative path or the tail of a URL with two slashes or more, when it begins with a word and
+  holds a private key. A UUID is never taken for a secret, nor is an absolute path: a word that
+  starts with one slash or with `~/`, all of it, the parts after a dot in it included
+  (`/Users/ci/.cache/<hash>/Build`, `iphonesimulator26.2-<hash>.sdkstatcache`). Nor is a git object
+  in a URL after `/commit/`, `/commits/`, `/tree/`, `/blob/`, `/compare/` or `/releases/tag/`, nor
+  the name of a repository right before `.git` (`github.com/acme/<hash>.git`,
+  `git@github.com:acme/<hash>.git`); credentials, declared secrets and token shapes in such a URL
+  are taken as anywhere else. In a relative path or the tail of a URL with two slashes or more, when it begins with a word and
   its other parts are words, two at least, only the parts that look random on their own are replaced
-  (`https://github.com/org/repo/releases/download/v1/<hmac@…>`); a base64 blob, which begins with
+  (`https://github.com/org/repo/releases/download/v1/<hmac@…>`), and none when none does; a base64 blob, which begins with
   what looks random, is replaced whole, even with a few letters between two of its slashes. So a commit hash under a
   key that does not say what it is gets redacted, and a random token shorter than these lengths
   does not. The exception to the encoded keys is one that names a digest too
@@ -155,7 +169,11 @@ Other behaviour worth knowing:
   reference whose shape a declared secret breaks (its account, service, region or project, say). Exempt are a
   value that is a switch (`true`, `false`, `yes`, `no`, `on`, `off`, `none`, `null`, `nil`); a
   number of up to four digits (`BUILD_NUMBER=4521`, `MAX_TOKENS=4096` and `LINT_PASS=1` are kept, and
-  so is a four-digit PIN such as `STORE_PASSWORD=1234`; `KEYSTORE_PASSWORD=123456` is replaced); the commit messages and release notes Bitrise puts in a
+  so is a four-digit PIN such as `STORE_PASSWORD=1234`; `KEYSTORE_PASSWORD=123456` is replaced); a
+  value something upstream has masked (`[REDACTED]`, `****`, `<unset>`); a value that is the names
+  of other envs, each of upper-case words joined by underscores with digits only at the end of a word
+  (`DestinationKeys=SECRETS_GENERATOR_WORK_DIR`, `A_B, C_D`), which a random string in one letter
+  case is not; the commit messages and release notes Bitrise puts in a
   build's environment (`BITRISE_GIT_MESSAGE`, `BITRISE_GIT_COMMIT_MESSAGES`,
   `GIT_CLONE_COMMIT_MESSAGE_SUBJECT`, `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`); a few keys
   whose names only look secret (`ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, `SSH_AUTH_SOCK`,
@@ -479,6 +497,10 @@ takes the config apart one rule and one entry at a time and fails for a piece no
 - An env key no name rule matches although it usually holds a secret: `PRIVATE_P12`,
   `SIGNING_PEM`, `KEYSTORE` on its own. Its value is only redacted when it looks random or has a
   shape; declare it.
+- An env value of upper-case words joined by underscores under a secret-like key is taken for the
+  names of other envs and kept (`API_TOKEN=CORRECT_HORSE_BATTERY`). So is an absolute path, with
+  whatever random part it has, and the entry of an env dump after a label without a value
+  (`token: deploy_key:/hunter2`).
 - A random string under a key that has a word for a hash or an id among its words
   (`APP_VERSION_UNLOCK`, `USER_ID_SEED`).
 - In an exempt env (`RELEASE_NOTES`, a `*_CACHE_KEY`) a secret with no shape and no label, such as

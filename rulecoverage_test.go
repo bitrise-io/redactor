@@ -102,7 +102,11 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"a word in angle brackets", []string{"- secret_access_key: <unset>", "security unlock-keychain -p <unset> login.keychain-db"}},
 	},
 	"neighbour": {
-		{"the next entries of an env dump", []string{"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true", "STORE_PASSWORD: BUILD_STATUS:0 CI:true"}},
+		{"the next entries of an env dump", []string{
+			"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true", "STORE_PASSWORD: BUILD_STATUS:0 CI:true",
+			"LITELLM_API_KEY: NIX_PROFILES:/nix/var/nix/profiles/default", "DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED]",
+			"ssh_rsa_private_key: working_dir:/bitrise/src", "ssh_rsa_private_key: timestamps:true",
+		}},
 	},
 	"code": {
 		{"the rest of a selector", []string{

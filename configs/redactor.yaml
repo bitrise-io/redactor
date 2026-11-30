@@ -23,8 +23,9 @@ skipSets:
     - '["'']?<[A-Za-z_ -]+>["'']?[\s)\]},;]*$'
   # The next entries of an env dump, where this one has no value: `TOKEN: BUILD_STATUS:0 CI:true`.
   neighbour:
-    # NAME: with nothing, a keyword or a small number, as often as it comes
-    - '[A-Z][A-Z0-9_]{2,}:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?(?:\s+[A-Z][A-Z0-9_]*:(?:(?i:true|false|null|yes|no)|[0-9]{1,4})?)*\s*$'
+    # NAME: or name: with nothing, a keyword, a small number, a mask or an absolute path, digits
+    # included, as often as it comes: working_dir:/bitrise/src, DOCKER_TOKEN:[REDACTED]
+    - '(?:[A-Z][A-Z0-9_]{2,}|[a-z][a-z0-9_]{2,}):(?:(?i:true|false|null|yes|no)|[0-9]{1,4}|\[REDACTED\]|\*{3,}|~?/[^/\s"][^\s"]*)?(?:\s+(?:[A-Z][A-Z0-9_]*|[a-z][a-z0-9_]{2,}):(?:(?i:true|false|null|yes|no)|[0-9]{1,4}|\[REDACTED\]|\*{3,}|~?/[^/\s"][^\s"]*)?)*\s*$'
   # Source code that compilers quote in their diagnostics. An alternative that runs to the end of the
   # line gives up at a string literal or a digit, which may be a secret or a part of one.
   code:
@@ -289,22 +290,31 @@ signatures:
     # without a scheme would take the first word of the next line. A scheme with several parameters
     # (a signature, a nonce, a key id) takes the rest of its line. It runs after the inline rules: a header without a scheme would
     # otherwise take a label that follows it for its credential, and that label's value would be kept.
-    # A credential that is masked already or only a reference to a shell variable is left, and so is
-    # the task of a Gradle module named authorization.
+    # A credential that is masked already or only a reference to a shell variable is left, and so are
+    # the task of a Gradle module named authorization and a path to a file (grep authorization= ~/.netrc).
     regex: '(?i)(Authorization)((?:\\*["''])?[ \t]*(?:=>|[:=])[ \t\["''\\]*)(?:(?:aws4-hmac-sha256|oauth|digest|hawk)(?:\\?\s)+[^\n]+|(?:(?:bearer|basic|token|negotiate|ntlm)(?:\\?\s)+(?:\\*["''])?|[a-z][a-z0-9_-]*(?:\\?[ \t])+(?:\\*["''])?)?[^\s"'',]+)'
     name: 'Authorization header'
     replace: '$1$2[REDACTED]'
-    skip: '^(?i:authorization)(?:[^A-Za-z0-9]*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?["'']?(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["'']?$|:(?:[a-z][A-Za-z_-]*:)*(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)(?:\s+[A-Z-]+)?$)'
+    skip: '^(?i:authorization)(?:[^A-Za-z0-9/~.]*(?:~|\.{1,2})?/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_-]*\.[A-Za-z0-9]{1,10}$|[^A-Za-z0-9]*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?["'']?(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["'']?$|:(?:[a-z][A-Za-z_-]*:)*(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)(?:\s+[A-Z-]+)?$)'
 
 # Token shapes of widely used providers.
+# A token with a prefix of its own is not taken from inside a longer string of base64 or of letters
+# and digits, such as the compilation cache keys Xcode prints, where its prefix stands by chance.
   - part: 'contents'
-    regex: '(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})'
+    regex: '(gh[pousr]_)[A-Za-z0-9]{36,}'
+    before: '(?:^|[^A-Za-z0-9_~+/-])'
     name: 'GitHub token'
   - part: 'contents'
-    regex: 'gl(?:pat|dt|rt|cbt|ptt|ft|soat|agent)-[A-Za-z0-9_.-]{20,}'
+    regex: '(github_pat_)[A-Za-z0-9_]{36,}'
+    before: '(?:^|[^A-Za-z0-9_~+/-])'
+    name: 'GitHub fine-grained token'
+  - part: 'contents'
+    regex: '(gl(?:pat|dt|rt|cbt|ptt|ft|soat|agent)-)[A-Za-z0-9_.-]{20,}'
+    before: '(?:^|[^A-Za-z0-9_~+/-])'
     name: 'GitLab token'
   - part: 'contents'
-    regex: 'npm_[A-Za-z0-9]{36,}'
+    regex: '(npm_)[A-Za-z0-9]{36,}'
+    before: '(?:^|[^A-Za-z0-9_~+/-])'
     name: 'npm token'
   - part: 'contents'
     regex: 'pypi-AgE[A-Za-z0-9_-]{50,}'
@@ -316,7 +326,8 @@ signatures:
     regex: 'dckr_pat_[A-Za-z0-9_-]{20,}'
     name: 'Docker Hub token'
   - part: 'contents'
-    regex: 'hf_[A-Za-z0-9]{30,}'
+    regex: '(hf_)[A-Za-z0-9]{34}\b'
+    before: '(?:^|[^A-Za-z0-9_~+/-])'
     name: 'Hugging Face token'
   - part: 'contents'
     regex: 'shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}'

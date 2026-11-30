@@ -88,6 +88,15 @@ var (
 	smallNumber = regexp.MustCompile(`^[0-9]{1,4}$`)
 )
 
+// maskedValue matches a value something upstream has masked already: [REDACTED], ****, <unset>.
+// envNameList matches a value that is the names of other envs, each of words and an underscore at
+// least, as a list of keys to copy has them (SECRETS_GENERATOR_WORK_DIR). A word of a random string
+// in one letter case has a digit between its letters, which no word of such a name has.
+var (
+	maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>)$`)
+	envNameList = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
+)
+
 // commandEnvSuffix matches the *_COMMAND / *_CMD / *_SCRIPT env-key naming convention.
 var commandEnvSuffix = regexp.MustCompile(`(?i)(_command|_cmd|_script)$`)
 
@@ -267,13 +276,13 @@ var secretReference = regexp.MustCompile(`(?i)^\s*(?:arn:aws(?:-cn|-us-gov)?:[a-
 	`sm://[a-z0-9][a-z0-9._:-]*(?:/[!-.0-~]+)+)\s*$`)
 
 // isExemptEnv reports whether an entry is not judged by its key or by the random look of its value
-// (non-secret keys, empty values, switches, small numbers). Declared secrets and what the contents
+// (non-secret keys, empty values, switches, small numbers, masks, names of envs). Declared secrets and what the contents
 // signatures find are still redacted in it.
 func isExemptEnv(name, value string) bool {
 	trimmed := strings.TrimSpace(value)
 
-	if value == "" || switchValue.MatchString(trimmed) ||
-		smallNumber.MatchString(trimmed) {
+	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) ||
+		maskedValue.MatchString(trimmed) || envNameList.MatchString(trimmed) {
 		return true
 	}
 

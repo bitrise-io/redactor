@@ -86,31 +86,68 @@ var (
 	commitLabelBefore = regexp.MustCompile(`(?:(?:^|[^A-Za-z])(?i:base|release|current|before|after)|[a-z0-9](?:Base|Release|Current|Before|After))` +
 		`["']?\s*[:=]\s*["']?$`)
 	hashLabelAtStart = regexp.MustCompile(`(?i)^(?:sha(?:1|256|384|512)|md5)-`)
+	// gitPathBefore matches the part of a URL that a git object follows, as on GitHub and GitLab:
+	// /commit/<sha>, /blob/<sha>/README.md, /compare/<sha>...<sha>. After it only an object stays.
+	gitPathBefore = regexp.MustCompile(`/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
+	gitObjectName = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 )
 
 // publicBlock matches a block that holds nothing secret, from its BEGIN line to its END line or, cut
 // off, to the end of the string.
 var publicBlock = regexp.MustCompile(`(?s)-----BEGIN (?:CERTIFICATE|PUBLIC KEY|RSA PUBLIC KEY|SSH2 PUBLIC KEY).*?(?:-----END [A-Z0-9 ]+-----|\z)`)
 
-// labelWindow is how far back a hash label is looked for.
-const labelWindow = 48
+// labelWindow is how far back a hash label is looked for, and gitPathWindow the path of a URL before a
+// git object, which may have another one in it (/compare/<sha>...).
+const (
+	labelWindow   = 48
+	gitPathWindow = 96
+)
 
 // randomAt reports whether the token value[start:end] is to be taken for a secret: it looks random, is
-// not a path (a token that starts with a slash), and neither it nor what stands before it says it is
-// a hash.
+// not a path (a token that starts with a slash, or one in an absolute path), and neither it nor what stands before it says it is a hash.
 func randomAt(value string, start, end int) bool {
 	token := value[start:end]
-	if token[0] == '/' || !looksRandom(token) || hashLabelAtStart.MatchString(token) {
+	if token[0] == '/' || !looksRandom(token) || inAbsolutePath(value, start) || hashLabelAtStart.MatchString(token) {
 		return false
 	}
 
 	before := value[max(0, start-labelWindow):start]
 
-	if hashLabelBefore.MatchString(before) {
+	if hashLabelBefore.MatchString(before) || gitObjectName.MatchString(token) && gitPathBefore.MatchString(value[max(0, start-gitPathWindow):start]) {
 		return false
 	}
 
 	return !gitObject.MatchString(token) || !commitLabelBefore.MatchString(before)
+}
+
+// inAbsolutePath reports whether the token at start is part of an absolute path: the word it is in
+// begins with a slash, or with ~/, as /Users/ci/.cache/<hash>/Build and the parts after its dots do.
+// A word that begins with two slashes is the rest of a URL, whose path may hold a token.
+func inAbsolutePath(value string, start int) bool {
+	from := start
+	for from > 0 && !endsPathWord(value[from-1]) {
+		from--
+	}
+
+	word := value[from:]
+
+	return strings.HasPrefix(word, "~/") || strings.HasPrefix(word, "/") && !strings.HasPrefix(word, "//")
+}
+
+func endsPathWord(c byte) bool {
+	return c <= ' ' || strings.IndexByte("\"'`=:,;([{<>|", c) >= 0
+}
+
+// gitRepository reports whether what follows a token at end makes its last part the name of a git
+// repository: .git, at the end of the value or before a slash, a space or a quote. A repository
+// name is no secret, though it may look like one (a hash).
+func gitRepository(value string, end int) bool {
+	rest := value[end:]
+	if !strings.HasPrefix(rest, ".git") {
+		return false
+	}
+
+	return len(rest) == len(".git") || strings.IndexByte("/ \t\r\n\"'`#?@)]}>,;", rest[len(".git")]) >= 0
 }
 
 // camelBoundary finds where a word of a camel-case key ends, so that buildHash reads as build_Hash.
@@ -179,8 +216,14 @@ func randomSpans(key, value string) []span {
 
 		end := randomTokenEnd(value[:limit], i)
 
-		if randomAt(value, i, end) {
-			spans = append(spans, randomParts(value, i, end)...)
+		// The name of a repository is kept, and the rest of the token judged without it.
+		check := end
+		if gitRepository(value, end) {
+			check = i + max(0, strings.LastIndexByte(value[i:end], '/'))
+		}
+
+		if check > i && randomAt(value, i, check) {
+			spans = append(spans, randomParts(value, i, check)...)
 		}
 
 		i = end
@@ -221,7 +264,7 @@ func randomParts(value string, start, end int) []span {
 		}
 
 		switch {
-		case to == from:
+		case to == from, value[from:to] == "-":
 		case randomAt(value, from, to):
 			parts = append(parts, span{start: from, end: to})
 		case pathWord.MatchString(value[from:to]):
@@ -234,10 +277,11 @@ func randomParts(value string, start, end int) []span {
 		from = to + 1
 	}
 
-	if parts == nil || words < 2 || longest < minPathWord {
+	if words < 2 || longest < minPathWord {
 		return whole
 	}
 
+	// A path of words alone looks random only as a whole.
 	return parts
 }
 
