@@ -110,9 +110,9 @@ func refCompile(expr string) *regexp.Regexp {
 	return re
 }
 
-// refFollows is the signature's Before, read from its text: the 32 bytes before start must end in it.
+// refFollows is the signature's Before, read from its text: the 128 bytes before start must end in it.
 func refFollows(sig *Signature, s string, start int) bool {
-	return sig.Before == "" || refCompile("(?:"+sig.Before+")$").MatchString(s[max(0, start-32):start])
+	return sig.Before == "" || refCompile("(?:"+sig.Before+")$").MatchString(s[max(0, start-128):start])
 }
 
 // refSkips is the signature's Skip and SkipSets, read from their text, one regexp at a time.
@@ -266,7 +266,13 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
-		if refURLPassword.MatchString(found) && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
+		if keep := len(refURLPassword.FindString(found)); keep > 0 && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
+			if !told {
+				end = len(found)
+			}
+
+			edits = append(edits, refURLTail(found[keep:max(keep, end)], m[0]+keep, p)...)
+
 			continue
 		}
 
@@ -284,12 +290,26 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 
 var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
 
-// refURLPassword matches a match that is the end of a URL's user name, a placeholder for its password
-// and the host, port and path after it, and refURLUser the start of the user name before the match.
+// refURLPassword matches the start of a match that is the end of a URL's user name, a placeholder for
+// its password and the host, port and path after it, placeholders in the path included, and
+// refURLUser the start of the user name before the match.
 var (
-	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?(?:[/?#][^\s"'@]*)?$`)
+	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?(?:/(?:<(?:hmac|sha256)@[0-9a-f]{8}>|[^\s"'@?#<])*)?`)
 	refURLUser     = regexp.MustCompile(`//[-A-Za-z0-9._~%+]*$`)
 )
+
+// refURLTail are the edits for what a rule takes after a URL's placeholder password with its host and
+// path, the tail at offset: placeholders around the placeholders in it, or one for all of it.
+func refURLTail(tail string, offset int, p placeholders) []refEdit {
+	switch {
+	case tail == "":
+		return nil
+	case refPlaceholder.MatchString(tail):
+		return refAroundPlaceholders(tail, offset, p)
+	}
+
+	return []refEdit{{start: offset, end: offset + len(tail), text: p.of(tail)}}
+}
 
 // refLeadingDelimiters and refTrailingDelimiters match what is left out of a stretch next to a
 // placeholder at its start and at its end: spaces, quotes (escaped ones too), brackets, and a comma or
@@ -533,8 +553,8 @@ func (s *Session) refKeyValue(key, value string) string {
 var (
 	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
 	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
-	refEnvNameListKey = regexp.MustCompile(`(?i)(?:^|_)(?:keys|envs|names|vars|variables)$`)
-	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session`)
+	refEnvNameListKey = regexp.MustCompile(`(?i)[A-Za-z0-9]_(?:keys|envs|names|vars|variables)$`)
+	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk`)
 )
 
 const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`

@@ -133,24 +133,51 @@ var userName = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:`)
 // anyPlaceholder matches a placeholder, in which a declared secret is not looked for.
 var anyPlaceholder = regexp.MustCompile(placeholderPattern)
 
-// urlPassword matches a match that is the end of the user name of a URL, its password, which is a
-// placeholder already, and the host, port and path after it: token:<hmac@…>@github.com/acme/app.git,
-// and urlUserBefore what stands before the match then, the start of the user name after two slashes:
-// https://x-access-. Such a match is left as it is: a rule took a word of the user name for its label.
+// urlPassword matches the start of a match that is the end of the user name of a URL, its password,
+// which is a placeholder already, and the host, port and path after it, placeholders in the path
+// included: token:<hmac@…>@github.com/acme/app.git. urlUserBefore matches what stands before the
+// match then, the start of the user name after two slashes: https://x-access-. That much of the match
+// is left as it is, as a rule took a word of the user name for its label; a query or a fragment after
+// it is redacted.
 var (
 	urlPassword = regexp.MustCompile(`^[A-Za-z0-9._~%+-]*:` + placeholderPattern +
-		`@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:[/?#][^\s"'@]*)?$`)
+		`@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:/(?:[^\s"'@?#<]|` + placeholderPattern + `)*)?`)
 	urlUserBefore = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*$`)
 )
 
 // urlUserWindow is how far back the start of a URL's user name is looked for.
 const urlUserWindow = 256
 
-// isURLPassword reports whether the match s[start:end] is a URL's placeholder password with its host
-// (urlPassword).
-func isURLPassword(s string, start, end int) bool {
-	return strings.Contains(s[start:end], ">@") && urlPassword.MatchString(s[start:end]) &&
-		urlUserBefore.MatchString(s[max(0, start-urlUserWindow):start])
+// urlPasswordEnd returns how long the start of the match s[start:end] is that is a URL's placeholder
+// password with its host and path (urlPassword), or 0.
+func urlPasswordEnd(s string, start, end int) int {
+	if !strings.Contains(s[start:end], ">@") || !urlUserBefore.MatchString(s[max(0, start-urlUserWindow):start]) {
+		return 0
+	}
+
+	return len(urlPassword.FindString(s[start:end]))
+}
+
+// keepURLPassword appends what the match found becomes when its first keep bytes are a URL's
+// placeholder password with its host and path (urlPasswordEnd): those stay, and the rest of what the
+// placeholder takes the place of, up to end, gets placeholders around the placeholders in it, as one
+// run when it has none. Where found starts in its string is at.
+func keepURLPassword(dst []byte, found string, keep, end int, p placeholders, t *tracker, at int) []byte {
+	if end <= keep {
+		return append(dst, found...)
+	}
+
+	tail := found[keep:end]
+
+	runs, ok := aroundPlaceholders(tail)
+	if !ok {
+		runs = []span{{start: 0, end: len(tail)}}
+	}
+
+	dst = append(dst, found[:keep]...)
+	dst = redactRuns(dst, tail, runs, p, t, at+keep)
+
+	return append(dst, found[end:]...)
 }
 
 // isDelimiter reports whether c, at an end of the text next to a placeholder, delimits it rather
@@ -401,8 +428,9 @@ func (sig *Signature) keepsWhole(found string) bool {
 	return m != nil && m[0] == 0 && m[1] == len(found) && sig.replacesOnlyPlaceholders(found, m)
 }
 
-// beforeWindow is how far back a signature's Before may look.
-const beforeWindow = 32
+// beforeWindow is how far back a signature's Before may look: past a compilation cache key of Xcode
+// (0~ and up to 90 characters), for the provider tokens.
+const beforeWindow = 128
 
 // follows reports whether what stands before the match starting at start is what the signature's
 // Before asks for.
@@ -591,13 +619,17 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 		b = append(b, s[last:m[0]]...)
 		last = m[1]
 
-		if isURLPassword(s, m[0], m[1]) {
-			b = append(b, found...)
+		out, start, end, copies := sig.replaceFound(found, p)
+		if keep := urlPasswordEnd(s, m[0], m[1]); keep > 0 && out != found {
+			if copies {
+				end = len(found)
+			}
+
+			b = keepURLPassword(b, found, keep, end, p, t, m[0])
 
 			continue
 		}
 
-		out, start, end, copies := sig.replaceFound(found, p)
 		if runs, ok := aroundPlaceholders(found[start:end]); ok && out != found && !copies {
 			b = append(b, found[:start]...)
 			b = redactRuns(b, found[start:end], runs, p, t, m[0]+start)
@@ -667,9 +699,6 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 // leavesInOnePass reports whether the match m of s, with its groups, is to be left as it is.
 func (sig *Signature) leavesInOnePass(s string, m []int) bool {
 	found := s[m[0]:m[1]]
-	if isURLPassword(s, m[0], m[1]) {
-		return true
-	}
 
 	// Group 1 is taken as it was from the match alone: its length from the match start, and empty
 	// when it did not take part.
@@ -711,6 +740,16 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 		}
 
 		start, end, ok := sig.replaced(s, m)
+		if keep := urlPasswordEnd(s, m[0], m[1]); keep > 0 {
+			if !ok {
+				end = m[1]
+			}
+
+			b = keepURLPassword(b, s[m[0]:m[1]], keep, end-m[0], p, t, m[0])
+
+			continue
+		}
+
 		if runs, has := aroundPlaceholders(s[start:end]); has && ok {
 			b = append(b, s[m[0]:start]...)
 			b = redactRuns(b, s[start:end], runs, p, t, start)

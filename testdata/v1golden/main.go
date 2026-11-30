@@ -7,16 +7,22 @@
 //
 // v1.0.0.jsonl.gz holds, for every input that is always kept and every other one 1.0.0 changes, the
 // id of the input and where 1.0.0 put placeholders in it under the key "golden": the input from one
-// byte offset to another, and the placeholders in its place. It holds no text of an input.
+// byte offset to another, and the placeholders in its place. Its last record, with the id "inputs",
+// holds the sha256 of the ids of all the inputs, a line each, so that the test can tell when they
+// changed. It holds no text of an input. An output whose placeholders could stand in more than one
+// place of its input is an error.
 package main
 
 import (
 	"bufio"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 
@@ -43,6 +49,7 @@ type span struct {
 type record struct {
 	ID    string `json:"id"`
 	Spans []span `json:"r,omitempty"`
+	Sum   string `json:"sum,omitempty"`
 }
 
 var placeholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
@@ -87,6 +94,7 @@ func run(inputs string) error {
 	enc.SetEscapeHTML(false)
 
 	n := 0
+	sum := sha256.New()
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
 
@@ -95,6 +103,8 @@ func run(inputs string) error {
 		if err := json.Unmarshal(sc.Bytes(), &rec); err != nil {
 			return err
 		}
+
+		sum.Write([]byte(rec.ID + "\n"))
 
 		s := r.NewSession(redactor.WithKey("golden"))
 		s.AddSecrets(rec.Secrets...)
@@ -108,9 +118,13 @@ func run(inputs string) error {
 			continue
 		}
 
-		spans, ok := align(rec.In, out)
+		spans, ok := align(rec.In, out, false)
 		if !ok {
 			return fmt.Errorf("%s: the output of 1.0.0 is not the input with placeholders in place of some of it", rec.Src)
+		}
+
+		if back, _ := align(rec.In, out, true); !reflect.DeepEqual(spans, back) {
+			return fmt.Errorf("%s: the placeholders of 1.0.0 may stand in more than one place of the input", rec.Src)
 		}
 
 		if err := enc.Encode(record{ID: rec.ID, Spans: spans}); err != nil {
@@ -128,6 +142,10 @@ func run(inputs string) error {
 		return errors.New("no inputs")
 	}
 
+	if err := enc.Encode(record{ID: "inputs", Sum: hex.EncodeToString(sum.Sum(nil))}); err != nil {
+		return err
+	}
+
 	if err := zw.Close(); err != nil {
 		return err
 	}
@@ -139,8 +157,9 @@ func run(inputs string) error {
 
 // align finds the runs of placeholders of out in the input in, as the test of the redactor does:
 // the kept text at the start and at the end of out where in starts and ends with it, and every other
-// piece of kept text at the first place after the piece before it.
-func align(in, out string) ([]span, bool) {
+// piece of kept text at the first place after the piece before it, or with fromEnd at the last place
+// before the piece after it.
+func align(in, out string, fromEnd bool) ([]span, bool) {
 	type piece struct {
 		text        string
 		placeholder bool
@@ -168,61 +187,83 @@ func align(in, out string) ([]span, bool) {
 		pieces = append(pieces, piece{text: out[last:]})
 	}
 
-	at := 0
+	n := len(pieces)
 
-	for i := range pieces {
+	switch {
+	case n == 0:
+		return nil, in == ""
+	case n == 1 && !pieces[0].placeholder:
+		return nil, in == out
+	case n == 1:
+		return []span{{F: 0, T: len(in), P: pieces[0].text}}, true
+	}
+
+	lo, hi := 0, len(in)
+
+	if first := pieces[0]; !first.placeholder {
+		if !strings.HasPrefix(in, first.text) {
+			return nil, false
+		}
+
+		pieces[0].to, lo = len(first.text), len(first.text)
+	}
+
+	if end := pieces[n-1]; !end.placeholder {
+		if !strings.HasSuffix(in, end.text) || len(in)-len(end.text) < lo {
+			return nil, false
+		}
+
+		pieces[n-1].from, pieces[n-1].to, hi = len(in)-len(end.text), len(in), len(in)-len(end.text)
+	}
+
+	for k := 1; k < n-1; k++ {
+		i := k
+		if fromEnd {
+			i = n - 1 - k
+		}
+
 		p := &pieces[i]
 		if p.placeholder {
-			p.from = at
-
 			continue
 		}
 
-		var from int
-
-		switch {
-		case i == 0:
-			if !strings.HasPrefix(in, p.text) || (i == len(pieces)-1 && len(in) != len(p.text)) {
-				return nil, false
-			}
-		case i == len(pieces)-1:
-			from = len(in) - len(p.text)
-			if !strings.HasSuffix(in, p.text) || from < at {
-				return nil, false
-			}
-		default:
-			idx := strings.Index(in[at:], p.text)
-			if idx < 0 {
-				return nil, false
-			}
-
-			from = at + idx
+		var idx int
+		if fromEnd {
+			idx = strings.LastIndex(in[lo:hi], p.text)
+		} else {
+			idx = strings.Index(in[lo:hi], p.text)
 		}
 
-		p.from, p.to = from, from+len(p.text)
-
-		if i > 0 && pieces[i-1].placeholder {
-			pieces[i-1].to = p.from
+		if idx < 0 {
+			return nil, false
 		}
 
-		at = p.to
-	}
+		p.from, p.to = lo+idx, lo+idx+len(p.text)
 
-	switch n := len(pieces); {
-	case n == 0:
-		return nil, in == ""
-	case pieces[n-1].placeholder:
-		pieces[n-1].to = len(in)
-	case pieces[n-1].to != len(in):
-		return nil, false
+		if fromEnd {
+			hi = p.from
+		} else {
+			lo = p.to
+		}
 	}
 
 	var spans []span
 
-	for _, p := range pieces {
-		if p.placeholder {
-			spans = append(spans, span{F: p.from, T: p.to, P: p.text})
+	for i, p := range pieces {
+		if !p.placeholder {
+			continue
 		}
+
+		from, to := 0, len(in)
+		if i > 0 {
+			from = pieces[i-1].to
+		}
+
+		if i < n-1 {
+			to = pieces[i+1].from
+		}
+
+		spans = append(spans, span{F: from, T: to, P: p.text})
 	}
 
 	return spans, true

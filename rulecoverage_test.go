@@ -100,8 +100,8 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 	"neighbour": {
 		{"the next entries of an env dump", []string{
 			"DEPLOY_TOKEN: BUILD_STATUS:0 CI:true", "STORE_PASSWORD: BUILD_STATUS:0 CI:true",
-			"MODEL_PROXY_API_KEY: TOOL_PROFILES:/opt/tool/profiles/default", "DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED]",
-			"ssh_rsa_private_key: working_dir:/bitrise/src", "ssh_rsa_private_key: is_debug:true",
+			"RELAY_SERVICE_API_KEY: TOOL_HOME:/opt/tool/share/default", "DEPLOY_TOKEN: REGISTRY_PUSH_TOKEN:[REDACTED]",
+			"deploy_ssh_private_key: run_root_dir:/ci/work]", "STORE_PASSWORD: OTHER_NAME:/a/b is_verbose:true CI:true",
 		}},
 	},
 	"code": {

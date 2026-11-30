@@ -4,12 +4,16 @@ package redactor
 import (
 	"bufio"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -22,10 +26,25 @@ type goldenSpan struct {
 }
 
 // goldenRecord is where v1.0.0 put placeholders in the input of the golden corpus with the id ID:
-// testdata/v1golden/v1.0.0.jsonl.gz, written by testdata/v1golden from v1.0.0 itself.
+// testdata/v1golden/v1.0.0.jsonl.gz, written by testdata/v1golden from v1.0.0 itself. Its last
+// record, with the id goldenManifestID, has in Sum the goldenInputsSum of all the inputs it was
+// written from, those 1.0.0 left as they were included.
 type goldenRecord struct {
 	ID    string       `json:"id"`
 	Spans []goldenSpan `json:"r,omitempty"`
+	Sum   string       `json:"sum,omitempty"`
+}
+
+const goldenManifestID = "inputs"
+
+// goldenInputsSum is the sha256 of the ids of the inputs, in their order, a line each.
+func goldenInputsSum(inputs []goldenInput) string {
+	h := sha256.New()
+	for _, in := range inputs {
+		h.Write([]byte(in.ID + "\n"))
+	}
+
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func goldenRecords(tb testing.TB) map[string]goldenRecord {
@@ -87,44 +106,108 @@ type outputPiece struct {
 
 // alignOutput finds the pieces of out in the input in: the kept text at the start and at the end of
 // out where in starts and ends with it, and every other piece of kept text at the first place after
-// the piece before it. It is not ok when out is not in made of kept text and placeholders in place of
-// other text.
-func alignOutput(in, out string) ([]outputPiece, bool) {
+// the piece before it, or with fromEnd at the last place before the piece after it. It is not ok
+// when out is not in made of kept text and placeholders in place of other text.
+func alignOutput(in, out string, fromEnd bool) ([]outputPiece, bool) {
 	pieces := outputPieces(out)
-	at := 0
+	n := len(pieces)
 
-	for i := range pieces {
-		p := &pieces[i]
-		if p.placeholder {
-			p.from = at
+	if n == 0 {
+		return nil, in == ""
+	}
 
-			continue
-		}
+	if n == 1 {
+		pieces[0].to = len(in)
 
-		from, ok := placeKept(in, p.text, at, i == 0, i == len(pieces)-1)
-		if !ok {
+		return pieces, pieces[0].placeholder || in == out
+	}
+
+	first, last := pieces[0], pieces[n-1]
+	lo, hi := 0, len(in)
+
+	if !first.placeholder {
+		if !strings.HasPrefix(in, first.text) {
 			return nil, false
 		}
 
-		p.from, p.to = from, from+len(p.text)
-
-		if i > 0 && pieces[i-1].placeholder {
-			pieces[i-1].to = p.from
-		}
-
-		at = p.to
+		pieces[0].to, lo = len(first.text), len(first.text)
 	}
 
-	switch n := len(pieces); {
-	case n == 0:
-		return nil, in == ""
-	case pieces[n-1].placeholder:
-		pieces[n-1].to = len(in)
-	case pieces[n-1].to != len(in):
+	if !last.placeholder {
+		if !strings.HasSuffix(in, last.text) || len(in)-len(last.text) < lo {
+			return nil, false
+		}
+
+		pieces[n-1].from, pieces[n-1].to, hi = len(in)-len(last.text), len(in), len(in)-len(last.text)
+	}
+
+	if !placeMiddle(in, pieces, lo, hi, fromEnd) {
 		return nil, false
 	}
 
+	placePlaceholders(pieces, len(in))
+
 	return pieces, true
+}
+
+// placePlaceholders sets where each run of placeholders stands in an input of size n: between the
+// kept text around it.
+func placePlaceholders(pieces []outputPiece, n int) {
+	for i := range pieces {
+		if !pieces[i].placeholder {
+			continue
+		}
+
+		pieces[i].from, pieces[i].to = 0, n
+
+		if i > 0 {
+			pieces[i].from = pieces[i-1].to
+		}
+
+		if i < len(pieces)-1 {
+			pieces[i].to = pieces[i+1].from
+		}
+	}
+}
+
+// placeMiddle places the kept pieces between the first and the last piece within in[lo:hi], each at
+// the first place after the one before it, or with fromEnd at the last place before the one after it.
+func placeMiddle(in string, pieces []outputPiece, lo, hi int, fromEnd bool) bool {
+	n := len(pieces)
+
+	if !fromEnd {
+		for i := 1; i < n-1; i++ {
+			if pieces[i].placeholder {
+				continue
+			}
+
+			idx := strings.Index(in[lo:hi], pieces[i].text)
+			if idx < 0 {
+				return false
+			}
+
+			pieces[i].from, pieces[i].to = lo+idx, lo+idx+len(pieces[i].text)
+			lo = pieces[i].to
+		}
+
+		return true
+	}
+
+	for i := n - 2; i > 0; i-- {
+		if pieces[i].placeholder {
+			continue
+		}
+
+		idx := strings.LastIndex(in[lo:hi], pieces[i].text)
+		if idx < 0 {
+			return false
+		}
+
+		pieces[i].from, pieces[i].to = lo+idx, lo+idx+len(pieces[i].text)
+		hi = pieces[i].from
+	}
+
+	return true
 }
 
 // outputPieces splits out into kept text and runs of placeholders.
@@ -151,21 +234,6 @@ func outputPieces(out string) []outputPiece {
 	}
 
 	return pieces
-}
-
-// placeKept returns where the kept text stands in the input, from the offset at on: at its start for the first
-// piece, at the end for the last.
-func placeKept(in, text string, at int, first, last bool) (int, bool) {
-	switch {
-	case first:
-		return 0, strings.HasPrefix(in, text) && (!last || len(in) == len(text))
-	case last:
-		return len(in) - len(text), strings.HasSuffix(in, text) && len(in)-len(text) >= at
-	}
-
-	idx := strings.Index(in[at:], text)
-
-	return at + idx, idx >= 0
 }
 
 // removedBytes marks the bytes of in that a placeholder of v1.0.0 took the place of. It is not ok
@@ -226,17 +294,18 @@ type goldenException struct {
 }
 
 // goldenEnvNameListKey is a key that says its value is a list of names of envs: its last word is
-// keys, envs, names, vars or variables, and no word of it names a secret.
+// keys, envs, names, vars or variables after another word, and no word of it names a secret or a key.
 func goldenEnvNameListKey(key string) bool {
 	words := strings.ToLower(regexp.MustCompile(`([a-z0-9])([A-Z])`).ReplaceAllString(key, "${1}_${2}"))
 	last := words[strings.LastIndexByte(words, '_')+1:]
 
-	if last != "keys" && last != "envs" && last != "names" && last != "vars" && last != "variables" {
+	if last != "keys" && last != "envs" && last != "names" && last != "vars" && last != "variables" || len(last) == len(words) {
 		return false
 	}
 
 	for _, w := range []string{"pass", "pwd", "secret", "token", "credential", "auth", "api", "private", "signing", "access",
-		"crypt", "license", "ssh", "gpg", "pgp", "cert", "cookie", "session"} {
+		"crypt", "license", "ssh", "gpg", "pgp", "cert", "cookie", "session", "master", "deploy", "shared", "server",
+		"service", "client", "account", "storage", "jwt", "rsa", "aes", "hmac", "sdk"} {
 		if strings.Contains(words, w) {
 			return false
 		}
@@ -269,37 +338,130 @@ func matchAfter(before, kept *regexp.Regexp) func(string, int) int {
 
 const goldenPathChars = `[^\s"'=:,;(\[{<>|]`
 
+// goldenPlaceholder is a placeholder, and goldenForgeHost the host of a forge: bitbucket.org, or one
+// with git in a label of its name.
+const (
+	goldenPlaceholder = `<(?:hmac|sha256)@[0-9a-f]{8}>`
+	goldenForgeHost   = `(?:[A-Za-z0-9-]+\.)*(?:[A-Za-z0-9-]*(?i:git)[A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)+|bitbucket\.org)`
+	goldenForgePath   = `(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/`
+)
+
+// goldenNeighbours matches the entries of an env dump after a label with no value, from the start: an
+// upper-case NAME: with nothing, a keyword, a small number, a mask or an absolute path of two parts at
+// least, or a snake_case name: with such a path and a ], then more of those, a snake_case name: with
+// nothing, a keyword, a mask or such a path only before one of them.
+var goldenNeighbours = func() *regexp.Regexp { //nolint:gochecknoglobals
+	const (
+		keyword = `(?i:true|false|null|yes|no)`
+		number  = `[0-9]{1,4}`
+		mask    = `\[REDACTED\]|\*{3,}`
+		path    = `~?/[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]*)+(?::~?/[A-Za-z0-9._/-]*)*`
+		snake   = `[a-z]+(?:_[a-z]+)+:`
+	)
+
+	name := `[A-Z][A-Z0-9_]*:(?:` + keyword + `|` + number + `|` + mask + `|` + path + `\]?)?`
+	first := `[A-Z][A-Z0-9_]{2,}:(?:` + keyword + `|` + number + `|` + mask + `|` + path + `\]?)?`
+	closed := snake + path + `\]`
+	before := snake + `(?:` + keyword + `|` + mask + `|` + path + `\]?)?`
+
+	re := regexp.MustCompile(`^((?:` + first + `|` + closed + `)(?:\s+(?:` + before + `\s+)*(?:` + name + `|` + closed + `))*)(?:\s|$)`)
+	re.Longest()
+
+	return re
+}()
+
+// envDumpNeighbours covers the entries of an env dump (goldenNeighbours) after a label with no value,
+// the most of them that end at a space or the end.
+func envDumpNeighbours(in string, start int) int {
+	if !regexp.MustCompile(`[:=]\s*$`).MatchString(in[:start]) {
+		return 0
+	}
+
+	if m := goldenNeighbours.FindStringSubmatch(in[start:]); m != nil {
+		return len(m[1])
+	}
+
+	return 0
+}
+
+// afterDotDirectory covers the rest of an absolute path after a dot directory: from start, after
+// /. and the path before it, path characters up to a slash at least.
+func afterDotDirectory(in string, start int) int {
+	before := regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/` + goldenPathChars + `*/\.` + goldenPathChars + `*$`)
+	if !before.MatchString(in[:start]) {
+		return 0
+	}
+
+	n := len(regexp.MustCompile(`^` + goldenPathChars + `+`).FindString(in[start:]))
+	dot := strings.LastIndex(in[:start], "/.")
+
+	if !strings.Contains(in[dot+2:start+n], "/") {
+		return 0
+	}
+
+	return n
+}
+
+// goldenURLPassword matches a URL's user name, its password that is a placeholder, and the host, port
+// and path after it, with placeholders in the path: group 1 is what follows the password.
+var goldenURLPassword = regexp.MustCompile(`//[A-Za-z0-9._~%+-]*:` + goldenPlaceholder + //nolint:gochecknoglobals
+	`(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?::[0-9]{1,5})?(?:/(?:[^\s"'@?#<]|` + goldenPlaceholder + `)*)?)`)
+
+// urlHostAndPath covers, from start in what follows a URL's password that is a placeholder, the rest
+// of the host and the path (goldenURLPassword).
+func urlHostAndPath(in string, start int) int {
+	for _, m := range goldenURLPassword.FindAllStringSubmatchIndex(in, -1) {
+		if m[2] <= start && start < m[3] {
+			return m[3] - start
+		}
+	}
+
+	return 0
+}
+
+// forgeURLFromItsHost covers the end of a forge's host and the path after it up to a git object it
+// names, where 1.0.0 took the words of the path with the object.
+func forgeURLFromItsHost(in string, start int) int {
+	host := regexp.MustCompile(`//(?:[^/@\s]*@)?([A-Za-z0-9.-]*\.)$`).FindStringSubmatch(in[:start])
+	tail := regexp.MustCompile(`^([A-Za-z0-9-]+)((?::[0-9]+)?` + goldenForgePath + `[0-9a-f]{7,64})(?:$|[^0-9a-f])`).FindStringSubmatch(in[start:])
+
+	if host == nil || tail == nil || !regexp.MustCompile(`^`+goldenForgeHost+`$`).MatchString(host[1]+tail[1]) {
+		return 0
+	}
+
+	return len(tail[1]) + len(tail[2])
+}
+
 var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
-	{"the host and path after a URL's password that is a placeholder already", nil, matchAfter(
-		regexp.MustCompile(`//[A-Za-z0-9._~%+-]*:<(?:hmac|sha256)@[0-9a-f]{8}>$`),
-		regexp.MustCompile(`^@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:[/?#][^\s"'@]*)?`))},
+	{"the host and path after a URL's password that is a placeholder already", nil, urlHostAndPath},
 	{"a value masked upstream", anyKey, matchAfter(regexp.MustCompile(`^\s*$`),
 		regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)\s*$`))},
 	{"names of envs under a key that says so", goldenEnvNameListKey, matchAfter(regexp.MustCompile(`^\s*$`),
 		regexp.MustCompile(`^[A-Z]+[0-9]*(?:_[A-Z0-9]+)+(?:,\s*[A-Z]+[0-9]*(?:_[A-Z0-9]+)+)*\s*$`))},
-	{"the next entry of an env dump", nil, matchAfter(regexp.MustCompile(`[:=]\s*$`),
-		regexp.MustCompile(`^((?:[A-Z][A-Z0-9_]{2,}|[a-z]+(?:_[a-z]+)+):(?:\[REDACTED\]|\*{3,}|~?/[A-Za-z0-9._-]+/[A-Za-z0-9._/:-]*\]?|(?i:true|false|null|yes|no)|[0-9]{1,4})?)(?:$|\s)`))},
-	{"the rest of an absolute path after a dot directory", anyKey, matchAfter(
-		regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/`+goldenPathChars+`*/\.`+goldenPathChars+`*$`),
-		regexp.MustCompile(`^`+goldenPathChars+`+`))},
+	{"the next entry of an env dump", nil, envDumpNeighbours},
+	{"the rest of an absolute path after a dot directory", anyKey, afterDotDirectory},
 	{"a file name in an absolute path up to its extension", anyKey, matchAfter(
 		regexp.MustCompile(`(?:^|[\s"'=:,;(\[{<>|])~?/`+goldenPathChars+`*\.$`),
 		regexp.MustCompile(`^([A-Za-z0-9+_-]+\.[A-Za-z]{1,16})(?:$|[\s"'=:,;()\[\]{}<>|])`))},
 	{"a git object a forge URL names", anyKey, matchAfter(
-		regexp.MustCompile(`//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`),
+		regexp.MustCompile(`//(?:[^/@\s]*@)?`+goldenForgeHost+`(?::[0-9]+)?`+goldenForgePath+`(?:[0-9a-f]{7,64}\.\.\.?)?$`),
 		regexp.MustCompile(`^([0-9a-f]{7,64})(?:$|[^0-9a-f])`))},
 	// 1.0.0 took the words of the path with the object where one of them was no word to it (-).
-	{"a forge URL that names a git object", anyKey, matchAfter(
-		regexp.MustCompile(`//[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.$`),
-		regexp.MustCompile(`^([A-Za-z0-9-]+(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/[0-9a-f]{7,64})(?:$|[^0-9a-f])`))},
-	// 1.0.0 took an owner that is a word, or the slash before the name, with the name.
+	{"a forge URL that names a git object", anyKey, forgeURLFromItsHost},
+	// The owner before the name is kept with it; 1.0.0 took an owner that is a word, or the slash
+	// before the name, with the name.
+	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:][A-Za-z0-9_-]+/$`),
+		regexp.MustCompile(`^([^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
 	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:]$`),
-		regexp.MustCompile(`^((?:[A-Za-z][A-Za-z0-9_-]*/)*[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
-	{"the name of a repository before .git", anyKey, matchAfter(nil,
+		regexp.MustCompile(`^((?:[A-Za-z][A-Za-z0-9_-]*/)+[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
+	{"the name of a repository before .git", anyKey, matchAfter(regexp.MustCompile(`[/:][A-Za-z0-9_-]+$`),
 		regexp.MustCompile(`^(/[^/\s:@]+)\.git(?:$|[/\s"'#?@)\]}>,;])`))},
 	{"a path to a file after an Authorization label", nil, matchAfter(regexp.MustCompile(`(?i)authorization[^A-Za-z0-9]*$`),
 		regexp.MustCompile(`^((?:~|\.{0,2}/)[A-Za-z0-9._/-]*\.[A-Za-z]{1,10})(?:$|[\s"'])`))},
-	{"a token prefix glued to a letter or a digit", nil, matchAfter(regexp.MustCompile(`[A-Za-z0-9]$`),
+	// As the before of these rules reads it, within 128 bytes: a digit, ~ or \~, and base64url
+	// characters ending in a letter or a digit glued to the prefix.
+	{"a token prefix inside a compilation cache key of Xcode", nil, matchAfter(
+		regexp.MustCompile(`(?:[0-9]~[A-Za-z0-9_-]{0,125}|[0-9]\\~[A-Za-z0-9_-]{0,124})[A-Za-z0-9]$`),
 		regexp.MustCompile(`^(?:hf_|gh[pousr]_|github_pat_|gl[a-z]+-|npm_|bitpat_)[A-Za-z0-9_.-]+`))},
 }
 
@@ -321,7 +483,15 @@ func TestRedactsAtLeastWhatVersion1Did(t *testing.T) {
 
 	require.NotEmpty(t, records)
 
-	for _, in := range goldenInputs(t) {
+	// An input 1.0.0 leaves as it is has no record: a corpus line that changed would be missed
+	// without this.
+	inputs := goldenInputs(t)
+	require.Equal(t, records[goldenManifestID].Sum, goldenInputsSum(inputs),
+		"the inputs of the golden corpus are not the ones it was written from; write it again (see golden_inputs_test.go)")
+
+	found[goldenManifestID] = true
+
+	for _, in := range inputs {
 		rec, ok := records[in.ID]
 		if !ok {
 			if in.Always {
@@ -370,12 +540,25 @@ func TestRedactsAtLeastWhatVersion1Did(t *testing.T) {
 // It is not ok either when the output is not the input with placeholders in place of some of it.
 func keepsWhatVersion1Removed(in goldenInput, spans []goldenSpan, got string) (string, string, bool) {
 	removed, okOld := removedBytes(in.In, spans)
-	gotPieces, okGot := alignOutput(in.In, got)
+	forward, okForward := alignOutput(in.In, got, false)
+	backward, okBackward := alignOutput(in.In, got, true)
 
-	if !okOld || !okGot {
+	if !okOld || !okForward || !okBackward {
 		return "output not aligned with the input", "", false
 	}
 
+	// Kept text that stands more than once in the input may be the one or the other: both have to
+	// pass.
+	left, why, ok := keptOfRemoved(in, removed, forward)
+	if !ok || slices.Equal(forward, backward) {
+		return left, why, ok
+	}
+
+	return keptOfRemoved(in, removed, backward)
+}
+
+// keptOfRemoved is keepsWhatVersion1Removed for the output aligned as gotPieces.
+func keptOfRemoved(in goldenInput, removed []bool, gotPieces []outputPiece) (string, string, bool) {
 	why := ""
 
 	for i, p := range gotPieces {
@@ -422,4 +605,30 @@ func exceptionFor(in goldenInput, start, end int) string {
 	}
 
 	return ""
+}
+
+// Kept text that stands twice in the input is checked where it stands first and where it stands
+// last: aligned from the start alone, the SAME 1.0.0 removed would pass for the one it kept.
+func TestAKeptPieceThatStandsTwiceIsCheckedAtBothPlaces(t *testing.T) {
+	t.Parallel()
+
+	const p = "<hmac@0123abcd>"
+
+	in := goldenInput{Mode: "line", In: "x SAME z SAME w"}
+	spans := []goldenSpan{{F: 9, T: 13, P: p}}
+
+	forward, ok := alignOutput(in.In, "x "+p+"SAME"+p+" w", false)
+	require.True(t, ok)
+	require.Equal(t, 2, forward[2].from)
+
+	backward, ok := alignOutput(in.In, "x "+p+"SAME"+p+" w", true)
+	require.True(t, ok)
+	require.Equal(t, 9, backward[2].from)
+
+	left, _, ok := keepsWhatVersion1Removed(in, spans, "x "+p+"SAME"+p+" w")
+	assert.False(t, ok)
+	assert.Equal(t, "SAME", left)
+
+	_, _, ok = keepsWhatVersion1Removed(in, spans, "x SAME z "+p+" w")
+	assert.True(t, ok)
 }

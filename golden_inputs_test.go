@@ -90,6 +90,27 @@ var goldenReviewContexts = [][2]string{ //nolint:gochecknoglobals
 	{"-", ""},
 	{"x=", ""},
 	{"x:", ""},
+	{`{"msg":"\u003c`, `\u003e"}`},
+	{`a=1\u0026t=`, ""},
+	{`{"msg":"\u0022`, `\u0022"}`},
+	{`\x22`, `\x22`},
+	{`\b`, ""},
+	{`\f`, ""},
+	{`\0`, ""},
+	{"\x1b[0K", ""},
+	{"\x1b[K", ""},
+	{"\x1b[1A", ""},
+	{`\x1b[32m`, `\x1b[0m`},
+	{"^[[32m", "^[[0m"},
+	{"x%252F", ""},
+	{"x%u002F", ""},
+	{"token=3D", ""},
+	{"0x", ""},
+	{"SwiftCachingUpload 0~" + rep("Kq7Zx2Lm9V", 8), "=="},
+	{`[\"0\~` + rep("Kq7Zx2Lm9V", 6), `\=\=\"]`},
+	{"0~" + rep("Kq7Zx2Lm9V", 13), "=="},
+	{"x0~" + rep("Kq7Zx2Lm9V", 2), ""},
+	{"a~Kq7", ""},
 }
 
 // goldenReviewLines are other lines the reviews of 1.0.1 asked about.
@@ -105,10 +126,10 @@ var goldenReviewLines = []string{ //nolint:gochecknoglobals
 	"password: my_pass:1234",
 	"password: admin:hunter2",
 	"api_key: ab:hunter2",
-	"enable_rbe:false ssh_rsa_private_key: timestamps:true verbose:false] HostMetadata:{OS:Linux",
-	"script_file_path: ssh_rsa_private_key: working_dir:/bitrise/src/_tmp] HostMetadata:{OS:Linux",
-	"DEBIAN_FRONTEND:noninteractive DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED] CI:true",
-	"LC_ALL:en_US.UTF-8 MODEL_PROXY_API_KEY: TOOL_PROFILES:/opt/tool/profiles/default",
+	"feature_flag:false deploy_ssh_private_key: timestamps:true verbose:false] RunnerInfo:{OS:Linux",
+	"build_script_path: deploy_ssh_private_key: run_root_dir:/ci/work/_tmp] RunnerInfo:{OS:Linux",
+	"TZ:UTC DEPLOY_TOKEN: REGISTRY_PUSH_TOKEN:[REDACTED] CI:true",
+	"LANG:C.UTF-8 RELAY_SERVICE_API_KEY: TOOL_HOME:/opt/tool/share/default",
 	"password=<sha256@0a1b2c3d>@xyz9Secret",
 	"password: <sha256@0a1b2c3d>@hunter2tail",
 	"api_key=<hmac@0a1b2c3d>@s3cr3t-9",
@@ -146,6 +167,34 @@ var goldenReviewLines = []string{ //nolint:gochecknoglobals
 	`password: \x41bc 9`,
 	`{"password":"<sha256@0a1b2c3d>","x":"y9"}`,
 	"password=<sha256@0a1b2c3d>,<hmac@0a1b2c3d>;x",
+	"https://x-access-token:<hmac@0a1b2c3d>@github.com/a?token=SECRETVALUE123",
+	"https://gitlab-ci-token:<hmac@0a1b2c3d>@gitlab.com/a/b.git?private_token=SECRETVALUE123",
+	"https://api-key:<hmac@0a1b2c3d>@example.com/x#Zq8vT2mR9pL4kW7n",
+	"https://x-access-token:<hmac@0a1b2c3d>@github.com/a?apikey=SECRETVALUE123",
+	"git clone https://x-access-token:<hmac@0a1b2c3d>@github.com:443/acme/app.git dir",
+	"https://token:<hmac@0a1b2c3d>@github.com/acme/<hmac@0a1b2c3d>/app.git?x=<sha256@0a1b2c3d>y",
+	`{"log":"password:\n","stream":"stdout"}`,
+	`{"log":"secret: \tabc def","level":"info"}`,
+	`{"log":"password:\u003chunter2","stream":"stdout"}`,
+	`password: \ hunter2`,
+	`token:""0"0`,
+	`token:""ab"cd`,
+	`token=""0"0`,
+	`{"token":""0"0}`,
+	`password:''0'0`,
+	`token:""0"\0`,
+	`--token ""0"0`,
+	`docker login -u ci -p ""0"0`,
+	`token:""0)0`,
+	`token:"a"]b`,
+	`--token ""0))0`,
+	"password: hunter_two:",
+	"password: correct_horse_battery:",
+	"token: ab_cd:true",
+	"password: secret_value:[REDACTED]",
+	"PASSWORD: my_pass:/a/b",
+	"feature_flag:false deploy_ssh_private_key: is_verbose:true",
+	"STORE_PASSWORD: OTHER_NAME:/a/b is_verbose:true CI:true",
 }
 
 // goldenReviewEnvs are env entries the reviews of 1.0.1 asked about.
@@ -192,6 +241,25 @@ var goldenReviewEnvs = [][2]string{ //nolint:gochecknoglobals
 	{"URL_4", "https://github.com/acme/app/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
 	{"repositoryUrl", "https://x-access-token:<hmac@0a1b2c3d>@github.com/acme/app.git"},
 	{"SIGNING_KEY_2", `"<sha256@0a1b2c3d>", "abc"`},
+	{"REPO_URL", "https://x-access-token:<hmac@0a1b2c3d>@github.com/a?apikey=SECRETVALUE123"},
+	{"MY_VALUE", "X=aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", "pw=aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", "--value aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", ":aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", "aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git/info"},
+	{"MY_VALUE", "https://github.com/aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", "https://github.com/acme/aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MY_VALUE", "git@github.com:acme/aB3dE5gH7jK9mN1pQ2rS4tU6vW8xY0zA1secretapp.git"},
+	{"MASTER_KEYS", "PROD_PASS_2024"},
+	{"KEYS", "PROD_PASS_2024"},
+	{"DestinationKeys", "SECRETS_WORKER_TEMP_DIR"},
+	{"URL_7", "https://evil.example.com/x/y/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
+	{"URL_8", "https://git.example.com/x/y/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
+	{"URL_9", "https://bitbucket.org/x/y/commits/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
+	{"URL_10", "https://evil.example.com/x/y/-/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
+	{"DOT_FILE", "/Users/ci/.secret_Qx7vWz2Lm9Kp4Rt8Ys3Nb6HcQx7vWz2LaB3dE5gH7jK9"},
+	{"DOT_DIR", "/Users/ci/.Qx7vWz2Lm9Kp4Rt8Ys3Nb6HcQx7vWz2LaB3dE5gH7jK9/Build"},
+	{"DOT_FILE_2", "/Users/ci/.name-da5d0123456789abcdef0123456789ab.json"},
 }
 
 // goldenDeclaredSecrets and goldenDeclaredLines are declared secrets and lines next to them.
@@ -247,6 +315,10 @@ func (c *goldenCorpus) addReviews() {
 
 	for _, l := range goldenReviewLines {
 		c.example("reviewer", l)
+	}
+
+	for _, token := range goldenReviewTokens() {
+		c.example("reviewer", "https://token:<hmac@0a1b2c3d>@github.com/acme/app.git?access_token="+token)
 	}
 
 	for _, e := range goldenReviewEnvs {

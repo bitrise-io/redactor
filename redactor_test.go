@@ -3728,6 +3728,8 @@ func Test_RedactKeyValue_AGitObjectInAURLIsKept(t *testing.T) {
 		"https://github.com/acme/app/tree/" + sha + "/src",
 		"https://github.com/acme/app/compare/" + sha + "..." + sha,
 		"https://github.com/acme/app/releases/tag/" + sha,
+		"https://git.example.com/acme/app/commit/" + sha,
+		"https://bitbucket.org/acme/app/commits/" + sha,
 	} {
 		assert.Equal(t, value, s.RedactKeyValue("PULL_REQUEST_BODY", value))
 	}
@@ -3747,6 +3749,8 @@ func Test_RedactKeyValue_AGitObjectInAURLIsKept(t *testing.T) {
 		"https://hooks.example.com/tree/" + sha[:32],
 		"x/commit/" + sha,
 		"srv/acme/app/commit/" + sha,
+		"https://evil.example.com/acme/app/commit/" + sha,
+		"https://evil.example.com/acme/app/-/commit/" + sha,
 	} {
 		assert.NotContains(t, s.RedactKeyValue("PULL_REQUEST_BODY", value), sha[:32], value)
 	}
@@ -3784,11 +3788,18 @@ func Test_RedactKeyValue_TheNameOfARepositoryIsKept(t *testing.T) {
 		assert.Contains(t, got, repo+".git", value)
 	}
 
-	// Only a name right before .git is a repository's; a random part elsewhere in the path is taken.
+	// Only a name right before .git after an owner is a repository's; a random part elsewhere in the
+	// path, or before .git with no owner, is taken.
 	for _, value := range []string{
 		"https://hooks.example.com/services/" + repo,
 		"https://example.com/" + repo + "/app.git",
 		"https://example.com/" + repo + ".github",
+		"https://github.com/" + repo + ".git",
+		"X=" + repo + ".git",
+		"pw=" + repo + ".git",
+		"--value " + repo + ".git",
+		":" + repo + ".git",
+		repo + ".git/info",
 	} {
 		assert.NotContains(t, s.RedactKeyValue("NOTIFY_URL", value), repo, value)
 	}
@@ -3805,8 +3816,8 @@ func Test_RedactKeyValue_TheNameOfARepositoryIsKept(t *testing.T) {
 	}
 }
 
-// A provider prefix glued to letters or digits before it is there by chance, as in the compilation
-// cache keys Xcode prints. After anything else, an escape that ends in a letter included, it is a
+// A provider prefix glued to letters or digits of a compilation cache key Xcode prints (a digit, ~ or
+// \~ and base64url characters) is there by chance. Anywhere else, after an escape or a letter, it is a
 // token as in 1.0.0.
 func Test_Redact_AProviderTokenIsNotTakenFromInsideALongerString(t *testing.T) {
 	t.Parallel()
@@ -3839,6 +3850,25 @@ func Test_Redact_AProviderTokenIsNotTakenFromInsideALongerString(t *testing.T) {
 			"cache/" + token,
 			"0~daDkX/" + token + "+x",
 			"abc+" + token + "/Zz==",
+			"key 9xY" + token,
+			`{"msg":"\u003c` + token + `\u003e"}`,
+			`a=1\u0026t=` + token,
+			`{"msg":"\u0022` + token + `\u0022"}`,
+			`\x22` + token,
+			`\b` + token,
+			`\f` + token,
+			`\0` + token,
+			"\x1b[0K" + token,
+			"\x1b[K" + token,
+			"\x1b[1A" + token,
+			`\x1b[32m` + token,
+			"^[[32m" + token,
+			"x%252F" + token,
+			"x%u002F" + token,
+			"token=3D" + token,
+			"0x" + token,
+			"a~Kq7" + token,
+			"0~" + r("Kq7Zx2Lm9V", 13) + token + "==",
 		} {
 			assert.NotContains(t, s.Redact(line), token, line)
 			assert.NotContains(t, s.RedactKeyValue("BUILD_LOG", line), token, line)
@@ -3847,7 +3877,8 @@ func Test_Redact_AProviderTokenIsNotTakenFromInsideALongerString(t *testing.T) {
 		for _, line := range []string{
 			"SwiftCachingUpload 0~7yPIQx" + token + "Zq==",
 			"ClangCachingQuery 0~daDkX" + token + "+x",
-			"key 9xY" + token,
+			"SwiftCachingUpload 0~" + r("Kq7Zx2Lm9V", 8) + token + "==",
+			`[\"0\~` + r("Kq7Zx2Lm9V", 6) + token + `\=\=\"]`,
 		} {
 			assert.Equal(t, line, s.Redact(line))
 		}
@@ -3877,6 +3908,7 @@ func Test_RedactKeyValue_AMaskOrNamesOfEnvsAreKept(t *testing.T) {
 		"DEPLOY_TOKEN":      "[REDACTED]",
 		"keychain_password": "*****",
 		"DestinationKeys":   "TOOL_WORK_DIR",
+		"destination_keys":  "SECRETS_WORKER_TEMP_DIR",
 		"EXPORTED_ENVS":     "FIRST_NAME, OTHER_NAME_2,S3_BUCKET_NAME",
 		"copyVarNames":      "BUILD_DIR",
 	} {
@@ -3892,6 +3924,8 @@ func Test_RedactKeyValue_AMaskOrNamesOfEnvsAreKept(t *testing.T) {
 		"SIGNING_KEY":         "ABCDEF_GHIJKLMNOP_QRSTUV",
 		"COPY_SECRET_KEYS":    "FIRST_NAME, OTHER_NAME",
 		"API_KEYS":            "FIRST_NAME",
+		"MASTER_KEYS":         "PROD_PASS_2024",
+		"KEYS":                "PROD_PASS_2024",
 		"SIGNING_KEY_ENV_VAR": "OTHER_NAME",
 		"MY_TOKEN":            "<SuperSecret>",
 		"DEPLOY_PASSWORD":     "<hunter two>",
@@ -3943,18 +3977,19 @@ func Test_Redact_AnAuthorizationLabelBeforeAPath(t *testing.T) {
 
 // In an env dump the entry after one with no value is no value of it: a NAME: with a keyword, a
 // small number, a mask or a path of two parts at least, and a snake_case_name: with a keyword, a mask
-// or such a path.
+// or such a path before another entry, or with a path that closes the dump.
 func Test_Redact_TheNextEntryOfAnEnvDumpIsNoValue(t *testing.T) {
 	t.Parallel()
 
 	s := newSession(t)
 
 	for _, line := range []string{
-		"LC_ALL:en_US.UTF-8 MODEL_PROXY_API_KEY: TOOL_PROFILES:/opt/tool/profiles/default",
-		"DEBIAN_FRONTEND:noninteractive DEPLOY_TOKEN: DOCKER_LOGIN_TOKEN:[REDACTED]",
-		"script_file_path: ssh_rsa_private_key: working_dir:/bitrise/src/_tmp]",
-		"enable_rbe:false ssh_rsa_private_key: is_debug:true",
+		"LANG:C.UTF-8 RELAY_SERVICE_API_KEY: TOOL_HOME:/opt/tool/share/default",
+		"TZ:UTC DEPLOY_TOKEN: REGISTRY_PUSH_TOKEN:[REDACTED]",
+		"build_script_path: deploy_ssh_private_key: run_root_dir:/ci/work/_tmp]",
+		"feature_flag:false STORE_PASSWORD: OTHER_NAME:/a/b is_verbose:true CI:true",
 		"DEPLOY_TOKEN: TOOL_PATHS:/opt/a/bin:/opt/b/bin",
+		"TOKEN: OTHER_NAME:/a/b",
 	} {
 		assert.Equal(t, line, s.Redact(line))
 	}
@@ -3974,7 +4009,14 @@ func Test_Redact_TheNextEntryOfAnEnvDumpIsNoValue(t *testing.T) {
 		"token: deploy:/Zx8KqW9vLm2Np4Rt",
 		"token: DEPLOY:/Zx8KqW9vLm2Np4Rt",
 		"password: my_pass:1234",
-		"enable_rbe:false ssh_rsa_private_key: timestamps:true",
+		"feature_flag:false deploy_ssh_private_key: timestamps:true",
+		"feature_flag:false deploy_ssh_private_key: is_verbose:true",
+		"password: hunter_two:",
+		"password: correct_horse_battery:",
+		"token: ab_cd:true",
+		"password: secret_value:[REDACTED]",
+		"PASSWORD: my_pass:/a/b",
+		"password: my_pass:/a/b CI",
 	} {
 		assert.NotEqual(t, line, s.Redact(line), line)
 	}
@@ -4010,5 +4052,113 @@ func Test_Redact_AURLPasswordThatIsAPlaceholderKeepsItsHost(t *testing.T) {
 			assert.Contains(t, got, existing, line)
 			assert.NotContains(t, got, tail, line)
 		}
+	}
+}
+
+// What follows the path of a URL whose password is a placeholder, a query or a fragment, is redacted
+// as 1.0.0 did, around the placeholders in it; a placeholder in the path stays with the path. Redacting
+// again changes nothing.
+func Test_Redact_TheQueryAfterAURLPasswordThatIsAPlaceholderIsRedacted(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+
+	const p = "<hmac@0123abcd>"
+
+	for line, keep := range map[string]string{
+		"https://x-access-token:" + p + "@github.com/a?token=SECRETVALUE123":                    "https://x-access-token:" + p + "@github.com/a",
+		"https://gitlab-ci-token:" + p + "@gitlab.com/a/b.git?private_token=SECRETVALUE123":     "https://gitlab-ci-token:" + p + "@gitlab.com/a/b.git",
+		"https://api-key:" + p + "@example.com/x#Zq8vT2mR9pL4kW7n":                              "https://api-key:" + p + "@example.com/x",
+		"https://token:" + p + "@github.com/acme/app.git?access_token=" + token:                 "https://token:" + p + "@github.com/acme/app.git",
+		"https://x-access-token:" + p + "@github.com/a?apikey=SECRETVALUE123":                   "https://x-access-token:" + p + "@github.com/a",
+		"https://token:" + p + "@github.com:443/acme/" + p + "/app.git?x=1#SECRETVALUE123 done": "https://token:" + p + "@github.com:443/acme/" + p + "/app.git",
+	} {
+		for name, redact := range map[string]func(string) string{
+			"Redact":         s.Redact,
+			"RedactKeyValue": func(v string) string { return s.RedactKeyValue("REPO_URL", v) },
+		} {
+			got := redact(line)
+			require.True(t, strings.HasPrefix(got, keep), "%s(%q) = %q", name, line, got)
+			assert.NotRegexp(t, `SECRETVALUE|Zq8vT2|a1B2|\?x=1`, got, "%s(%q)", name, line)
+			assert.Equal(t, got, redact(got), "%s(%q) again", name, line)
+		}
+	}
+
+	assert.Equal(t, "https://x-access-token:"+p+"@github.com/a"+s.Placeholder("?token=SECRETVALUE123"),
+		s.Redact("https://x-access-token:"+p+"@github.com/a?token=SECRETVALUE123"))
+}
+
+// A value may begin with a backslash and spaces, as a shell escapes a space, but not with another
+// escape: in JSON, \n or \t after a label is no start of a password that runs to the end of the line.
+func Test_Redact_AnEscapeAfterAPasswordLabelInJSONEndsAtTheQuote(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for line, want := range map[string]string{
+		`{"log":"password:\n","stream":"stdout"}`:    `{"log":"password:` + s.Placeholder(`\n`) + `","stream":"stdout"}`,
+		`{"log":"secret: \tabc def","level":"info"}`: `{"log":"secret: ` + s.Placeholder(`\tabc`) + ` def","level":"info"}`,
+		`password: \ hunter2`:                        `password: ` + s.Placeholder(`\ hunter2`),
+		`pAsswd:\ 0`:                                 `pAsswd:` + s.Placeholder(`\ 0`),
+	} {
+		assert.Equal(t, want, s.Redact(line), line)
+	}
+
+	// Redacted again, a placeholder after a secret's label with a double quote after it on the line is
+	// a mask with more of the secret after it, as in 1.0.0.
+	again := `{"log":"secret: ` + s.Placeholder(`\tabc`) + ` def","level":"info"}`
+	assert.Equal(t, `{"log":"secret: `+s.Placeholder(`\tabc`)+` `+s.Placeholder(`def","level":"info`)+`"}`, s.Redact(again))
+}
+
+// A quote glued to what follows a closing quote goes on with the value, so that a value like ""0"0 is
+// taken whole at once and redacting again changes nothing.
+func Test_Redact_AQuoteAfterAClosingQuoteGoesOnWithTheValue(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		`token:""0"0`,
+		`token:""ab"cd`,
+		`token=""0"0`,
+		`{"token":""0"0}`,
+		`password:''0'0`,
+		`token:""0"\0`,
+		`--token ""0"0`,
+		`docker login -u ci -p ""0"0`,
+		`curl -u ""ab"cd x`,
+		`token:""0)0`,
+		`token:"a"]b`,
+		`token:""0))0`,
+		`--token ""0)0`,
+	} {
+		once := s.Redact(line)
+		assert.Equal(t, once, s.Redact(once), line)
+		assert.NotRegexp(t, `"0|"cd|'0|\\0|\)0|\]b`, once, line)
+	}
+}
+
+// The rest of an absolute path after a dot directory is kept, unless the directory's own name looks
+// random; a dot file's name is judged as any token, but for a name with an extension.
+func Test_RedactKeyValue_ADotFileIsNoDotDirectory(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	const random = "Qx7vWz2Lm9Kp4Rt8Ys3Nb6HcQx7vWz2LaB3dE5gH7jK9"
+
+	for _, value := range []string{
+		"/Users/ci/.secret_" + random,
+		"/Users/ci/." + random + "/Build",
+	} {
+		assert.NotContains(t, s.RedactKeyValue("SOME_PATH", value), random, value)
+	}
+
+	for _, value := range []string{
+		"/Users/ci/.cache/" + random + "/Build",
+		"/Users/ci/.name-da5d0123456789abcdef0123456789ab.json",
+	} {
+		assert.Equal(t, value, s.RedactKeyValue("SOME_PATH", value), value)
 	}
 }
