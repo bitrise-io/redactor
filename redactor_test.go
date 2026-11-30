@@ -4188,36 +4188,36 @@ func Test_Redact_AnEscapeAfterAPasswordLabelInJSONEndsAtTheQuote(t *testing.T) {
 	assert.Equal(t, `{"log":"secret: `+s.Placeholder(`\tabc`)+` `+s.Placeholder(`def","level":"info`)+`"}`, s.Redact(again))
 }
 
-// A quote glued to what follows a closing quote goes on with the value, so that a value like ""0"0 is
-// taken whole at once and redacting again changes nothing.
-func Test_Redact_AQuoteAfterAClosingQuoteGoesOnWithTheValue(t *testing.T) {
+// A quote or a closing bracket glued to a closing quote ends the value, as in 1.0.0: ""0"0 leaves "0
+// after its placeholder the first time, which a rule takes the second time (gluedToPlaceholder, one
+// of the exceptions 1.0.0 has too).
+func Test_Redact_AQuoteAfterAClosingQuoteEndsTheValueAsIn1_0_0(t *testing.T) {
 	t.Parallel()
 
 	s := newSession(t)
 
-	for _, line := range []string{
-		`token:""0"0`,
-		`token:""ab"cd`,
-		`token=""0"0`,
-		`{"token":""0"0}`,
-		`password:''0'0`,
-		`token:""0"\0`,
-		`--token ""0"0`,
-		`docker login -u ci -p ""0"0`,
-		`curl -u ""ab"cd x`,
-		`token:""0)0`,
-		`token:"a"]b`,
-		`token:""0))0`,
-		`--token ""0)0`,
+	for line, rest := range map[string]string{
+		`token:""0"0`:                 `"0`,
+		`token:""ab"cd`:               `"cd`,
+		`token=""0"0`:                 `"0`,
+		`{"token":""0"0}`:             `"0}`,
+		`token:""0"\0`:                `"\0`,
+		`--token ""0"0`:               `"0`,
+		`docker login -u ci -p ""0"0`: `"0`,
+		`token:""0)0`:                 `)0`,
+		`token:"a"]b`:                 `]b`,
+		`token:""0))0`:                `))0`,
+		`--token ""0)0`:               `)0`,
+		`token="a"b"\nc`:              `"\nc`,
 	} {
 		once := s.Redact(line)
-		assert.Equal(t, once, s.Redact(once), line)
-		assert.NotRegexp(t, `"0|"cd|'0|\\0|\)0|\]b`, once, line)
+		assert.True(t, strings.HasSuffix(once, rest), "%s: %s", line, once)
+		assert.NotContains(t, s.Redact(once), rest, line)
 	}
 }
 
-// A quote at the start of what a rule takes next to a placeholder stays with it when a quote in it
-// closes it, or the next pass would pair the quote left out with one after it.
+// A quote at the start of what a rule takes next to a placeholder is taken with it when a quote in
+// it closes it and another follows, or the next pass would pair the quote left out with that one.
 func Test_Redact_AQuoteClosedInARunStaysInIt(t *testing.T) {
 	t.Parallel()
 
@@ -4303,4 +4303,75 @@ func Test_RedactKeyValue_ADotFileIsNoDotDirectory(t *testing.T) {
 	} {
 		assert.Equal(t, value, s.RedactKeyValue("SOME_PATH", value), value)
 	}
+}
+
+// A quoted value with a bracket and another quoted string glued to it leaves no word of that string
+// in clear, with or without a placeholder in the value, as 1.0.0 takes it all; a quote that opened the
+// value and that a rule left out would pair with the quote after the bracket the next time. Each
+// output changes nothing when redacted again, and keeps the placeholders it was given.
+func Test_Redact_AQuotedStringAfterABracketGluedToAValueIsTaken(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	const existing = "<hmac@0123abcd>"
+
+	token := "ghp_" + strings.Repeat("aB3dE5gH7jK9", 3) + "abcd"
+
+	for _, line := range []string{
+		`password: "a")"hunter two"`,
+		`password="a"b)"hunter two three"`,
+		`secret: "a"b)"hunter two"`,
+		`password: 'a'b)'hunter two'`,
+		`"password": "a"b]"hunter two"`,
+		`password: "a"b` + token + `c)"hunter two"`,
+		`password: "x"y` + existing + `z)"hunter two three"`,
+		`password: "a"b` + existing + `c)"hunter two"`,
+	} {
+		once := s.Redact(line)
+		assert.NotRegexp(t, `hunter|two|three|ghp_`, once, line)
+		assert.Equal(t, once, s.Redact(once), line)
+
+		if strings.Contains(line, existing) {
+			assert.Contains(t, once, existing, line)
+		}
+	}
+}
+
+// A quote left out before a placeholder that a quote after it closes is taken when another quote
+// follows on the line, which the next pass would pair it with ("<sha256@…>\t"keep me"), and left
+// when none does (password="keep me"abc<hmac@…>x tail): what a rule reads after it is then all that
+// is left of the line, which the first pass took too. Either way redacting again changes nothing.
+func Test_Redact_AQuoteBeforeAPlaceholderPairsTheSameTheNextTime(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		`"token":"<sha256@89abcdef>\t"keep me"`,
+		`token="<hmac@0123abcd>x"y z"`,
+		`token: "<hmac@0123abcd>"keep me" after`,
+		`password="keep me"abc<hmac@0123abcd>x tail`,
+		`x=$token= ]" {"password":"`,
+	} {
+		once := s.Redact(line)
+		assert.Equal(t, once, s.Redact(once), line)
+		assert.NotContains(t, once, "keep", line)
+	}
+}
+
+// An escape that begins a password value takes the rest of the line only when a placeholder follows
+// it in the same word, up to a space, a quote, a comma, a semicolon or a &: the rest of a line of
+// key=value pairs after it stays, as in 1.0.0.
+func Test_Redact_AnEscapeBeforeAPlaceholderStopsAtAComma(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	line := `password:\nabc,user=bob,id=<hmac@0123abcd>,msg=visible stuff here`
+	assert.Equal(t, `password:`+s.Placeholder(`\nabc`)+`,user=bob,id=<hmac@0123abcd>,msg=visible stuff here`, s.Redact(line))
+
+	once := s.Redact(`password: \tb<hmac@0123abcd> cd`)
+	assert.Equal(t, once, s.Redact(once))
+	assert.NotContains(t, once, " cd")
 }

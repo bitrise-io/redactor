@@ -220,6 +220,37 @@ var goldenReviewLines = []string{ //nolint:gochecknoglobals
 	"https://x-access-token:<hmac@0a1b2c3d>@github.com/BitriseIO/iOS-App.git",
 }
 
+// goldenRound5Lines are the lines the fifth review probed with: quoted values with a quote or a
+// bracket glued to their closing quote and more after it, placeholders in them, and escapes that begin
+// a password.
+func goldenRound5Lines() []string {
+	token := "ghp_" + rep("aB3dE5gH7jK9", 3) + "abcd"
+
+	return []string{
+		`password: "a")"hunter two"`,
+		`password="a"b)"hunter two three"`,
+		`secret: "a"b)"hunter two"`,
+		`password: 'a'b)'hunter two'`,
+		`"password": "a"b]"hunter two"`,
+		`password: "a"b` + token + `c)"hunter two"`,
+		`password: "x"y<hmac@0123abcd>z)"hunter two three"`,
+		`password: "a"b<hmac@0123abcd>c)"d e"`,
+		`password="keep me"abc<hmac@0123abcd>x tail`,
+		`x=$token= ]" {"password":"`,
+		`token:""0"0`,
+		`token:""0)0`,
+		`token="a"b"\nc`,
+		`token="token":"\t`,
+		`"token":"<sha256@89abcdef>\t"keep me"`,
+		`token="<hmac@0123abcd>x"y z"`,
+		`password:\nabc,user=bob,id=<hmac@0123abcd>,msg=visible stuff here`,
+		`password: \tb<hmac@0123abcd> cd`,
+		`&keY= "0"0&"`,
+		`token: "<hmac@0123abcd>"keep me" after`,
+		`password="keep me"abc<hmac@0123abcd>x"y tail`,
+	}
+}
+
 // goldenReviewEnvs are env entries the reviews of 1.0.1 asked about.
 var goldenReviewEnvs = [][2]string{ //nolint:gochecknoglobals
 	{"API_KEY", "CORRECT_HORSE_BATTERY_STAPLE"},
@@ -652,6 +683,10 @@ func (c *goldenCorpus) addReviews() {
 	}
 
 	for _, l := range goldenReviewLines {
+		c.example("reviewer", l)
+	}
+
+	for _, l := range goldenRound5Lines() {
 		c.example("reviewer", l)
 	}
 

@@ -271,13 +271,13 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 				end = len(found)
 			}
 
-			edits = append(edits, refURLTail(found[keep:max(keep, end)], m[0]+keep, p)...)
+			edits = append(edits, refURLTail(s, m[0]+keep, m[0]+max(keep, end), p)...)
 
 			continue
 		}
 
 		if told && refPlaceholder.MatchString(found[start:end]) {
-			edits = append(edits, refAroundPlaceholders(found[start:end], m[0]+start, p)...)
+			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p)...)
 
 			continue
 		}
@@ -354,16 +354,16 @@ func refPlainWord(word string) bool {
 }
 
 // refURLTail are the edits for what a rule takes after a URL's placeholder password with its host and
-// path, the tail at offset: placeholders around the placeholders in it, or one for all of it.
-func refURLTail(tail string, offset int, p placeholders) []refEdit {
-	switch {
+// path, the tail s[start:end]: placeholders around the placeholders in it, or one for all of it.
+func refURLTail(s string, start, end int, p placeholders) []refEdit {
+	switch tail := s[start:end]; {
 	case tail == "":
 		return nil
 	case refPlaceholder.MatchString(tail):
-		return refAroundPlaceholders(tail, offset, p)
+		return refAroundPlaceholders(s, start, end, p)
 	}
 
-	return []refEdit{{start: offset, end: offset + len(tail), text: p.of(tail)}}
+	return []refEdit{{start: start, end: end, text: p.of(s[start:end])}}
 }
 
 // refLeadingDelimiters and refTrailingDelimiters match what is left out of a stretch next to a
@@ -404,46 +404,141 @@ func refTrimTrailing(core string) string {
 	}
 }
 
-// refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
-// of part, which stands at offset: each stretch between two of them, or before the first or after the
-// last, without delimiters at its ends, when anything is left and it is not separators alone between
-// two placeholders.
-func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
-	var edits []refEdit
+// refStretch is a stretch of a part between placeholders: its core, from and to, without the
+// delimiters at its ends, where the last quote left out at its start begins (its backslashes too, -1
+// for none) and that quote, and whether the core gets a placeholder.
+type refStretch struct {
+	from, to int
+	opener   int
+	quote    string
+	edit     bool
+}
 
-	stretch := func(start, end int, between bool) {
-		text := part[start:end]
+// refStretches are the stretches of part around its placeholders.
+func refStretches(part string) []refStretch {
+	var stretches []refStretch
+
+	add := func(from, to int, between bool) {
+		text := part[from:to]
 		lead := len(refLeadingDelimiters.FindString(text))
 		core := refTrimTrailing(text[lead:])
 
-		// The last quote left out at the start stays when one left in the core closes it.
+		st := refStretch{from: from + lead, to: from + lead + len(core), opener: -1}
 		for _, u := range slices.Backward(refLeadingQuote.FindAllStringSubmatchIndex(text[:lead], -1)) {
-			if u[2] < 0 {
-				continue
-			}
+			if u[2] >= 0 {
+				// One after another quote is not taken.
+				if !strings.ContainsAny(text[:u[0]], "\"'`") {
+					st.opener, st.quote = from+u[0], text[u[2]:u[3]]
+				}
 
-			if core != "" && strings.Count(core, text[u[2]:u[3]])%2 == 1 {
-				core = text[u[0] : lead+len(core)]
-				lead = u[0]
+				break
 			}
-
-			break
 		}
 
-		if core == "" || between && refSeparatorsOnly.MatchString(core) {
-			return
-		}
-
-		edits = append(edits, refEdit{start: offset + start + lead, end: offset + start + lead + len(core), text: p.of(core)})
+		st.edit = core != "" && (!between || !refSeparatorsOnly.MatchString(core))
+		stretches = append(stretches, st)
 	}
 
 	last := 0
 	for i, loc := range refPlaceholder.FindAllStringIndex(part, -1) {
-		stretch(last, loc[0], i > 0)
+		add(last, loc[0], i > 0)
 		last = loc[1]
 	}
 
-	stretch(last, len(part), false)
+	add(last, len(part), false)
+
+	return stretches
+}
+
+// refTakeOpeners takes the last quote left out at the start of a stretch with it when, left in
+// clear, it would pair with another quote than the one that closes it: that one is in an edit, or is
+// a quote taken already, and another like it follows in part or in rest, the line after part; or
+// there is none in part, one is in rest and the stretch has an edit. Stretches are looked at from the
+// last.
+func refTakeOpeners(part, rest string, stretches []refStretch) {
+	taken := map[int]bool{}
+	covered := func(i int) bool { return taken[i] || refInEdit(stretches, i) }
+
+	for i := len(stretches) - 1; i >= 0; i-- {
+		st := &stretches[i]
+		if st.opener < 0 {
+			continue
+		}
+
+		q := st.quote
+		again := strings.Contains(rest, q) && st.edit
+
+		if c := strings.Index(part[st.from:], q); c >= 0 {
+			c += st.from
+
+			from := c + 1
+			if end := refEditEnd(stretches, c); end >= 0 {
+				from = end
+			}
+
+			later := strings.Index(part[from:]+rest, q)
+
+			again = covered(c) && later >= 0 && from+later != refEditEnd(stretches, c)
+		}
+
+		if !again {
+			continue
+		}
+
+		taken[st.opener+strings.Index(part[st.opener:], q)] = true
+
+		if !st.edit {
+			st.to, st.edit = st.from, true
+		}
+
+		st.from = st.opener
+	}
+}
+
+// refEditEnd returns where the core that holds the byte at i and gets a placeholder ends, or -1.
+func refEditEnd(stretches []refStretch, i int) int {
+	for _, st := range stretches {
+		if st.edit && st.from <= i && i < st.to {
+			return st.to
+		}
+	}
+
+	return -1
+}
+
+// refInEdit reports whether the byte at i is in the core of a stretch that gets a placeholder.
+func refInEdit(stretches []refStretch, i int) bool {
+	for _, st := range stretches {
+		if st.edit && st.from <= i && i < st.to {
+			return true
+		}
+	}
+
+	return false
+}
+
+// refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
+// of s[start:end]: each stretch between two of them, or before the first or after the last, without
+// delimiters at its ends, when anything is left and it is not separators alone between two
+// placeholders, with the quotes refTakeOpeners takes.
+func refAroundPlaceholders(s string, start, end int, p placeholders) []refEdit {
+	part := s[start:end]
+
+	rest := s[end:]
+	if i := strings.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[:i]
+	}
+
+	stretches := refStretches(part)
+	refTakeOpeners(part, rest, stretches)
+
+	var edits []refEdit
+
+	for _, st := range stretches {
+		if st.edit {
+			edits = append(edits, refEdit{start: start + st.from, end: start + st.to, text: p.of(part[st.from:st.to])})
+		}
+	}
 
 	return edits
 }
@@ -451,7 +546,7 @@ func refAroundPlaceholders(part string, offset int, p placeholders) []refEdit {
 // refWholeValue is what a name rule puts in place of a value.
 func refWholeValue(value string, p placeholders) string {
 	if refPlaceholder.MatchString(value) {
-		return refApply(value, refAroundPlaceholders(value, 0, p))
+		return refApply(value, refAroundPlaceholders(value, 0, len(value), p))
 	}
 
 	return p.of(refUnquote(value))
@@ -1519,6 +1614,9 @@ func TestRejectedMatchesAndPlaceholdersCostLinearTime(t *testing.T) { //nolint:p
 		"one long option":  func(n int) string { return "x" + rep("-", n) + "token v" },
 		"one long key":     func(n int) string { return "x-" + rep("a", n) + "-key v" },
 		"labels, no value": func(n int) string { return rep("api_key=,key=[", n/14) },
+		// Quotes left out around placeholders, each looked at against the rest of the line.
+		"quoted placeholders": repeated(`token="<hmac@0123abcd>x"y `),
+		"quote openers":       func(n int) string { return "password: " + rep(`"a"b<hmac@0123abcd>`, n/20) + `"` },
 	} {
 		requireLinear(t, name, 1<<11, build, func(line string) { require.NotEmpty(t, session.Redact(line), name) })
 	}

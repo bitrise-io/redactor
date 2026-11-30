@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -236,15 +237,15 @@ func isURLPathChar(c byte) bool {
 // keepURLPassword appends what the match found becomes when its first keep bytes are a URL's
 // placeholder password with its host and path (urlPasswordEnd): those stay, and the rest of what the
 // placeholder takes the place of, up to end, gets placeholders around the placeholders in it, as one
-// run when it has none. Where found starts in its string is at.
-func keepURLPassword(dst []byte, found string, keep, end int, p placeholders, t *tracker, at int) []byte {
+// run when it has none. Where found starts in its string is at; after is what follows end on its line.
+func keepURLPassword(dst []byte, found string, after lineRest, keep, end int, p placeholders, t *tracker, at int) []byte {
 	if end <= keep {
 		return append(dst, found...)
 	}
 
 	tail := found[keep:end]
 
-	runs, ok := aroundPlaceholders(tail)
+	runs, ok := aroundPlaceholders(tail, after)
 	if !ok {
 		runs = []span{{start: 0, end: len(tail)}}
 	}
@@ -297,9 +298,9 @@ func delimiterBefore(s string) int {
 // withoutDelimiters returns where part[start:end] begins and ends without the delimiters at its ends,
 // and a comma or a semicolon after a closing quote or bracket among them. A quote at the end that
 // closes one opened within what is left stays with it (0"0" of 0"0""'0), or what follows would pair
-// with its opening quote the next time. So does a quote at the start that one left in it closes
-// (""0"0 of <hmac@…>""0"0), or that one would pair with a quote after the run.
-func withoutDelimiters(part string, start, end int) (int, int) {
+// with its opening quote the next time. opener is where the last quote left out at the start begins
+// (with the backslashes that escape it), or -1.
+func withoutDelimiters(part string, start, end int) (int, int, int) {
 	opener := -1
 
 	for from := start; start < end; {
@@ -326,22 +327,7 @@ func withoutDelimiters(part string, start, end int) (int, int) {
 		}
 	}
 
-	return withOpener(part, opener, start, end), end
-}
-
-// withOpener returns where part[start:end] begins with the quote left out before it at opener (with
-// the backslashes that escape it), when start < end and a quote in it closes that one; -1 is none.
-func withOpener(part string, opener, start, end int) int {
-	if opener < 0 || start >= end {
-		return start
-	}
-
-	quote := part[opener+delimiterAfter(part[opener:end])-1]
-	if strings.Count(part[start:end], string(quote))%2 == 1 {
-		return opener
-	}
-
-	return start
+	return start, end, opener
 }
 
 // closesQuote reports whether s ends in a quote that it has an even number of: one that closes a
@@ -376,6 +362,58 @@ func onlySeparators(s string) bool {
 	return true
 }
 
+// lineAhead finds the next quote of each kind (quoteChars) and the next line break in s, at or after
+// positions that do not go back, as the matches of a signature do: each search starts past where the
+// last one ended, so that all of them read s once.
+type lineAhead struct {
+	s  string
+	at [4]int // where the next one stands, len(s) for none; -1 before the first search
+}
+
+func newLineAhead(s string) *lineAhead {
+	return &lineAhead{s: s, at: [4]int{-1, -1, -1, -1}}
+}
+
+func (a *lineAhead) next(from, k int) int {
+	if a.at[k] < from {
+		c := byte('\n')
+		if k < len(quoteChars) {
+			c = quoteChars[k]
+		}
+
+		a.at[k] = len(a.s)
+		if j := strings.IndexByte(a.s[from:], c); j >= 0 {
+			a.at[k] = from + j
+		}
+	}
+
+	return a.at[k]
+}
+
+// rest is what follows a part a rule takes on its line, which starts at from.
+func (a *lineAhead) rest(from int) lineRest {
+	return lineRest{ahead: a, from: from}
+}
+
+// lineRest is what follows a part on its line; the zero lineRest is none.
+type lineRest struct {
+	ahead *lineAhead
+	from  int
+}
+
+// quote returns where the first quote quoteChars[k] of the rest of the line stands in it, or -1.
+func (r lineRest) quote(k int) int {
+	if r.ahead == nil {
+		return -1
+	}
+
+	if q := r.ahead.next(r.from, k); q < r.ahead.next(r.from, len(quoteChars)) {
+		return q - r.from
+	}
+
+	return -1
+}
+
 func hasPlaceholderMarker(s string) bool {
 	return strings.Contains(s, RedactedMarker) || strings.Contains(s, LegacyRedactedMarker)
 }
@@ -385,8 +423,9 @@ func hasPlaceholderMarker(s string) bool {
 // the delimiters at its ends (withoutDelimiters). Between two placeholders a run of separators alone
 // (onlySeparators) is kept too; before the first or after the last one they may be the start or the
 // end of a secret, and are redacted. A placeholder is never part of a run, so that redacting again
-// changes no placeholder. It is not ok when part has no placeholder.
-func aroundPlaceholders(part string) ([]span, bool) {
+// changes no placeholder. A quote left out at the start of a run may be taken too (withOpeners);
+// after is what follows part on its line. It is not ok when part has no placeholder.
+func aroundPlaceholders(part string, after lineRest) ([]span, bool) {
 	if !hasPlaceholderMarker(part) {
 		return nil, false
 	}
@@ -396,10 +435,18 @@ func aroundPlaceholders(part string) ([]span, bool) {
 		return nil, false
 	}
 
-	var runs []span
+	var runs, openers []span
 
 	add := func(start, end int, between bool) {
-		start, end = withoutDelimiters(part, start, end)
+		from := start
+
+		// A quote left out after another (";"0, ";'0) is not taken: taken, it would leave the one
+		// before it to pair with a quote after it.
+		start, end, opener := withoutDelimiters(part, start, end)
+		if opener >= 0 && !strings.ContainsAny(part[from:opener], quoteChars) {
+			openers = append(openers, span{start: opener, end: start})
+		}
+
 		if start < end && (!between || !onlySeparators(part[start:end])) {
 			runs = append(runs, span{start: start, end: end})
 		}
@@ -413,7 +460,148 @@ func aroundPlaceholders(part string) ([]span, bool) {
 
 	add(from, len(part), false)
 
-	return runs, true
+	return withOpeners(part, after, runs, openers), true
+}
+
+// withOpeners returns the runs with each quote left out at the start of one (openers, sorted: from
+// the quote to where the run begins) that, left in clear, would pair with another quote than the one
+// that closes it the next time a rule reads the line: the run that begins right after it takes it,
+// or it is a run of its own. That is so when the closing quote is in a run, which a placeholder takes
+// the place of, and another like it follows, in part or after it on its line (the run before the
+// placeholder of "<sha256@…>\t"keep me", the opening quote of "x"y<hmac@…>z)"a b"), or when it is
+// after part, beyond what the rule took, and a run begins after the opener (<hmac@…>"keep me"). A quote that no other closes
+// (password="a"b<hmac@…>c d) stays: what a rule reads after it the next time is all that is left of
+// the line. The openers are looked at from the last, as the closing quote may be a later one taken;
+// a scan from the end finds the quotes after each, so that it all takes linear time.
+func withOpeners(part string, after lineRest, runs, openers []span) []span {
+	if len(openers) == 0 {
+		return runs
+	}
+
+	scan := quotesAfter{part: part, at: len(part), next: [3]int{-1, -1, -1}, then: [3]int{-1, -1, -1}}
+	beyond := scan
+	taken := map[int]bool{}
+	added := make([]span, 0, len(openers))
+
+	for i := len(openers) - 1; i >= 0; i-- {
+		o := openers[i]
+		scan.back(o.end)
+
+		quote := o.start + delimiterAfter(part[o.start:o.end]) - 1
+		k := strings.IndexByte(quoteChars, part[quote])
+
+		at := sort.Search(len(runs), func(j int) bool { return runs[j].start >= o.end })
+		own := at < len(runs) && runs[at].start == o.end
+
+		c := scan.next[k]
+		end, later := laterQuote(part, after, runs, c, scan.then[k], &beyond, k)
+
+		if c < 0 && (later < 0 || !own) || c >= 0 && !pairsAgain(taken[c], end, later) {
+			continue
+		}
+
+		taken[quote] = true
+
+		if own {
+			runs[at].start = o.start
+		} else {
+			added = append(added, o)
+		}
+	}
+
+	slices.Reverse(added)
+
+	return mergeSpans(runs, added)
+}
+
+const quoteChars = "\"'`"
+
+// quotesAfter finds, as at moves back over part, the first two of each quote (quoteChars) at or
+// after at: next and then, -1 for none.
+type quotesAfter struct {
+	part       string
+	at         int
+	next, then [3]int
+}
+
+// from returns where the first quote quoteChars[k] at or after i stands, or -1. Called with i that
+// do not grow, it scans part once.
+func (q *quotesAfter) from(i, k int) int {
+	if i > q.at {
+		if j := strings.IndexByte(q.part[i:], quoteChars[k]); j >= 0 {
+			return i + j
+		}
+
+		return -1
+	}
+
+	q.back(i)
+
+	return q.next[k]
+}
+
+func (q *quotesAfter) back(to int) {
+	for q.at > to {
+		q.at--
+		if k := strings.IndexByte(quoteChars, q.part[q.at]); k >= 0 {
+			q.next[k], q.then[k] = q.at, q.next[k]
+		}
+	}
+}
+
+// mergeSpans returns a and b, each sorted and apart from the other, in one sorted slice.
+func mergeSpans(a, b []span) []span {
+	if len(b) == 0 {
+		return a
+	}
+
+	merged := make([]span, 0, len(a)+len(b))
+
+	for len(a) > 0 || len(b) > 0 {
+		if len(b) == 0 || len(a) > 0 && a[0].start < b[0].start {
+			merged, a = append(merged, a[0]), a[1:]
+		} else {
+			merged, b = append(merged, b[0]), b[1:]
+		}
+	}
+
+	return merged
+}
+
+// laterQuote returns where the run that holds the closing quote c ends (-1 for none) and where the
+// next quote quoteChars[k] stands after c, past that run, in part and then after it (-1 for none);
+// then is the next one after c in part.
+func laterQuote(part string, after lineRest, runs []span, c, then int, beyond *quotesAfter, k int) (int, int) {
+	end, later := -1, then
+
+	if c >= 0 {
+		if end = runEnd(runs, c); end >= 0 {
+			later = beyond.from(end, k)
+		}
+	}
+
+	if a := after.quote(k); later < 0 && a >= 0 {
+		later = len(part) + a
+	}
+
+	return end, later
+}
+
+// pairsAgain reports whether an opener whose closing quote is in part would pair with another quote
+// the next time: the closing one is taken, an opener taken or in a run that ends at end, and another
+// like it follows past that run at later, not glued to it (0"0""" keeps its quotes after 0"0"").
+func pairsAgain(taken bool, end, later int) bool {
+	return (taken || end >= 0) && later >= 0 && later != end
+}
+
+// runEnd returns where the run that holds the byte at i ends, or -1 when none does; the runs are
+// sorted.
+func runEnd(runs []span, i int) int {
+	if at := sort.Search(len(runs), func(j int) bool { return runs[j].end > i }); at < len(runs) && runs[at].start <= i {
+		return runs[at].end
+	}
+
+	return -1
 }
 
 // redactRuns puts the placeholder of each of the runs, sorted and apart, in place of it in s, and
@@ -435,7 +623,7 @@ func redactRuns(dst []byte, s string, runs []span, p placeholders, t *tracker, a
 // wholeValue is what a name rule puts in place of a value: its placeholder, or, when there are
 // placeholders in it, the placeholders of the runs around them.
 func wholeValue(value string, p placeholders) string {
-	if runs, ok := aroundPlaceholders(value); ok {
+	if runs, ok := aroundPlaceholders(value, lineRest{}); ok {
 		return string(redactRuns(nil, value, runs, p, nil, 0))
 	}
 
@@ -720,6 +908,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 
 	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
 	last := 0
+	ahead := newLineAhead(s)
 
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
@@ -732,12 +921,12 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 				end = len(found)
 			}
 
-			b = keepURLPassword(b, found, keep, end, p, t, m[0])
+			b = keepURLPassword(b, found, ahead.rest(m[0]+end), keep, end, p, t, m[0])
 
 			continue
 		}
 
-		if runs, ok := aroundPlaceholders(found[start:end]); ok && out != found && !copies {
+		if runs, ok := aroundPlaceholders(found[start:end], ahead.rest(m[0]+end)); ok && out != found && !copies {
 			b = append(b, found[:start]...)
 			b = redactRuns(b, found[start:end], runs, p, t, m[0]+start)
 			b = append(b, found[end:]...)
@@ -834,6 +1023,7 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 
 	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
 	last := 0
+	ahead := newLineAhead(s)
 
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
@@ -852,12 +1042,12 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 				end = m[1]
 			}
 
-			b = keepURLPassword(b, s[m[0]:m[1]], keep, end-m[0], p, t, m[0])
+			b = keepURLPassword(b, s[m[0]:m[1]], ahead.rest(end), keep, end-m[0], p, t, m[0])
 
 			continue
 		}
 
-		if runs, has := aroundPlaceholders(s[start:end]); has && ok {
+		if runs, has := aroundPlaceholders(s[start:end], ahead.rest(end)); has && ok {
 			b = append(b, s[m[0]:start]...)
 			b = redactRuns(b, s[start:end], runs, p, t, start)
 			b = append(b, s[end:m[1]]...)

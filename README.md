@@ -258,8 +258,13 @@ stays as it is and every run of that other text gets a placeholder of its own. L
 the spaces, quotes (escaped ones, `\"`, too) and brackets at its ends, and a comma or a semicolon
 right after a closing quote or bracket, but for a quote at its end that closes one opened in the
 run (`0"0"` stays whole, or the next pass would pair its quote with what follows), and for a quote at
-its start that a quote left in the run closes (`""0"0` after a placeholder loses only its first
-quote); between two placeholders a run of nothing but those,
+its start that, left in clear, would pair with another quote the next time a rule reads the line:
+one that a quote in a run closes, when another like it follows on the line
+(`password: "x"y<hmac@…>z)"a b"` becomes `password: <hmac@…><hmac@…><hmac@…>)"<hmac@…>"`, and the
+quote before `<sha256@…>` in `"token":"<sha256@…>\t"keep me"` gets a placeholder of its own), or
+one closed past what the rule took, when the run after it has text (`<hmac@…>"keep me"`). A quote that nothing after it closes
+stays, as what a rule reads after it the next time is the rest of the line, which the first pass
+took too (`password="keep me"abc<hmac@…>x tail`); between two placeholders a run of nothing but those,
 `,;:=&#`, backslashes and escaped line breaks (`\n`) is left too. Anything else is redacted, `#=`,
 `:` or `\n` after the last placeholder included, as they may be part of a password
 (`password=<sha256@…>\nasty` becomes `password=<sha256@…><hmac@…>`). So `token=<sha256@…>suffix`
@@ -269,7 +274,7 @@ becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of `foo <sha256@…> bar`
 credentials of a URL, as the credential of an `Authorization` header), that is nothing but
 placeholders and spaces, quotes, brackets, backslashes, `,` and `;` is left as it is. An env map an older client
 redacted keeps its placeholders when it is redacted again on arrival, and redacting an output again
-changes nothing, with five exceptions that 1.0.0 has too: after a password or a secret label, a
+changes nothing, with six exceptions that 1.0.0 has too: after a password or a secret label, a
 placeholder with a digit or a double quote after it on its line is a mask with more of the secret
 after it, which is redacted (below); a declared secret with `<` or `>` in it may find the rest of
 itself next to the placeholder it became; in the user info of a URL, a `/`, `?`, `#`, a quote,
@@ -277,12 +282,19 @@ itself next to the placeholder it became; in the user info of a URL, a `/`, `?`,
 takes it the second time (`://&key=#&@`); a `&`, or a `;` with more after it, glued to a quoted
 word after a space ends it the first time but not the second, when the word is a placeholder
 (`password ''&` becomes `password <hmac@…>&`, then `password <hmac@…><hmac@…>`;
-`--token 'ab';x` likewise); and after a label, what the first pass left glued to the
+`--token 'ab';x` and `pAsswd ''"&`, with a quote between, likewise); and after a label, what the first pass left glued to the
 placeholder it made is taken the second time: the next entry of an env dump after a provider token
 (`password: AKIA…CI:true` becomes `password: <hmac@…>CI:true`, then
-`password: <hmac@…><hmac@…>`), and a closing bracket and an escaped line break or tab
-after a quoted value (`token='abc')\nx="keep me"` becomes `token=<hmac@…>)\nx="keep me"`, then
-`token=<hmac@…>)<hmac@…>`). The text around a placeholder that a rule takes is the same as it was in 1.0.0; of
+`password: <hmac@…><hmac@…>`), and quotes or closing brackets glued to the closing quote of a
+quoted value, with more of a word or an escape after them, which end the value the first time
+(`token:""0"0` becomes `token:<hmac@…>"0`, then `token:<hmac@…>"<hmac@…>`; `token:""0)0`,
+`token:"a"]b`, `token="a"b"\nc`, `token="token":"\t`, and `token='abc')\nx="keep me"`, which
+becomes `token=<hmac@…>)\nx="keep me"`, then `token=<hmac@…>)<hmac@…>`); and what is glued to the closing bracket of a list or a map after a label,
+but a space, a quote, `,`, `;`, `&` or a placeholder (`token:{}0` becomes `token:<hmac@…>0`, then
+`token:<hmac@…><hmac@…>`; `token:{}!`, `token:{}<`). One more is 1.0.1's own: a declared secret of nothing but spaces, quotes or brackets breaks a
+quoted value up, and the quotes kept around its placeholder may pair with other quotes the second
+time (`&keY= ";'0"0&"` with a space declared becomes `&keY=<hmac@…>";'<hmac@…>&"`, then the `&` is
+taken), where 1.0.0 hashed the declared secret's placeholder with the rest. The text around a placeholder that a rule takes is the same as it was in 1.0.0; of
 it only the characters above are left in clear, and the rest is no longer one placeholder with the
 placeholder it was next to. One more match is left in part: the end of a URL's user name, its
 password when that is a placeholder already, the host and port after it, and the first two parts of
@@ -505,9 +517,7 @@ config on unchecked.
     password, an `Authorization` header and a provider token are taken from a commit message too.
   - A label may end in an environment, region or version suffix (`API_KEY_PROD=`, `token_test:`).
   - Env keys with `passcode` or `bearer` in them have their whole value replaced.
-  - An unquoted value goes on through a quoted part glued to it (`token=abc"def"`), and a quoted one
-    through quotes and closing brackets glued to its closing quote before more of it
-    (`token:""0"0`, `token:""0)0`).
+  - An unquoted value goes on through a quoted part glued to it (`token=abc"def"`).
   - In single quotes `'$name'` is a literal, which is redacted, and no reference to a variable.
   - A value is a reference to a secret kept elsewhere, which keeps it, only with the whole shape of
     an AWS ARN or of `sm://<project>/<secret>`; `arn:hunter2` is redacted.

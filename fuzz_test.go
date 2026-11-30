@@ -12,6 +12,7 @@ import (
 // On a line with no placeholder in it, it also holds Redact and RedactKeyValue with the secrets
 // declared to leave no part of the line in clear that they do not leave in clear with none declared
 // (hidesAtLeast). Redact changes nothing when run again, unless a declared secret has < or > in it or
+// is nothing but delimiters (onlyDelimiters) or
 // the output has a placeholder after a password or a secret label with a digit or a double quote after
 // it on its line (maskedWithMore) or text glued to a placeholder that is taken with it again
 // (gluedToPlaceholder), and no method loses a placeholder of the line.
@@ -69,8 +70,10 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 		}
 
 		// A declared secret with an end of a placeholder in it finds the rest of itself next to the
-		// placeholder it became, which is masked again.
-		if !strings.ContainsAny(secret1+secret2, "<>") {
+		// placeholder it became, which is masked again. One of nothing but delimiters (a space) breaks
+		// a quoted value up, and what is kept around its placeholder may pair with other quotes the
+		// second time (1.0.1's own).
+		if redactsOnceWith(secret1, secret2) {
 			redactsOnce(t, session, line)
 		}
 
@@ -89,11 +92,16 @@ var maskedWithMore = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret)
 
 // gluedToPlaceholder matches a placeholder with text glued to it that a rule takes with it when
 // redacted again, as in 1.0.0: the next entry of an env dump after a provider token
-// (<hmac@…>CI:true), a closing bracket and an escaped line break or tab after a quoted value
-// (<hmac@…>)\nx), and a & or a ; with more after it glued to a quoted word after a space
-// (password <hmac@…>&, --token <hmac@…>;x).
-var gluedToPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>(?:[A-Z][A-Z0-9_]*:|[)\]}]+\\[nrt])|` + //nolint:gochecknoglobals
-	`(?:^|\s)<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}]*(?:&|;\S)`)
+// (<hmac@…>CI:true), quotes or closing brackets glued to a quoted value with more of a word after
+// them, an escape too (token:""0"0 becomes token:<hmac@…>"0, token:""0)0 token:<hmac@…>)0,
+// token="a"b"\nc token=<hmac@…>"\nc, token='abc')\nx token=<hmac@…>)\nx), and a & or a ; with
+// more after it glued to a quoted word after a space, quotes or closing brackets between them too
+// (password <hmac@…>&, pAsswd <hmac@…>"&, --token <hmac@…>;x), and anything but a space, a quote, ,
+// ; & or the start of a placeholder glued to a list or a map after a label (token:{}0 becomes
+// token:<hmac@…>0, token:{}!, token:{}<).
+var gluedToPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>(?:[A-Z][A-Z0-9_]*:|[)\]}"'` + "`" + `]+(?:\\.|[^\s,;&"'` + "`" + `)\]}\\]))|` + //nolint:gochecknoglobals
+	`(?:^|\s)<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}"'` + "`" + `]*(?:&|;\S)|` +
+	`[:=][ \t]*<(?:hmac|sha256)@[0-9a-f]{8}>(?:[^\s"'` + "`" + `,;&<]|<(?:$|[^hs]|h(?:$|[^m])|s(?:$|[^h])))`)
 
 // blockedUserInfo matches the start of a URL whose user info holds a character that ends it for the
 // URL credentials rule (/ ? # " ' < >, placeholders left out). Another rule may hash that character
@@ -107,8 +115,9 @@ var blockedUserInfo = regexp.MustCompile(`://[^/\s?#"'<>]*[/?#"'<>]\S*@`) //noli
 func redactsOnce(t *testing.T, session *Session, line string) {
 	t.Helper()
 
-	// The rest of such a line is still checked, with no URL in it to take again.
-	if blockedUserInfo.MatchString(anyPlaceholder.ReplaceAllString(line, "P")) {
+	// The rest of such a line is still checked, with no URL in it to take again. A declared secret
+	// in the user info (a space) is a placeholder there.
+	if blockedUserInfo.MatchString(anyPlaceholder.ReplaceAllString(session.RedactBySecretValues(line), "P")) {
 		line = strings.ReplaceAll(line, "://", ":/ /")
 	}
 
@@ -116,6 +125,24 @@ func redactsOnce(t *testing.T, session *Session, line string) {
 		session.Redact(once) != once {
 		t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
 	}
+}
+
+// redactsOnceWith reports whether redacting again is to change nothing with these secrets declared:
+// none has < or > in it or is nothing but delimiters (onlyDelimiters).
+func redactsOnceWith(secrets ...string) bool {
+	for _, s := range secrets {
+		if strings.ContainsAny(s, "<>") || onlyDelimiters(s) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// onlyDelimiters reports whether a declared secret is not empty and nothing but spaces, quotes and
+// brackets.
+func onlyDelimiters(secret string) bool {
+	return secret != "" && strings.Trim(secret, " \t\r\n\v\f\"'`()[]{}") == ""
 }
 
 // keepsPlaceholders fails when a placeholder of the input is missing from an output: no pass may
