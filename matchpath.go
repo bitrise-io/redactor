@@ -395,10 +395,17 @@ func (a *lineAhead) rest(from int) lineRest {
 	return lineRest{ahead: a, from: from}
 }
 
-// lineRest is what follows a part on its line; the zero lineRest is none.
+// restOf is rest for a part the signature takes.
+func (a *lineAhead) restOf(sig *Signature, from int) lineRest {
+	return lineRest{ahead: a, from: from, toEnd: sig.toEndOfLine}
+}
+
+// lineRest is what follows a part on its line; the zero lineRest is none. toEnd is set when the
+// part is a value that runs to the end of the line.
 type lineRest struct {
 	ahead *lineAhead
 	from  int
+	toEnd bool
 }
 
 // quote returns where the first quote quoteChars[k] of the rest of the line stands in it, or -1.
@@ -469,10 +476,12 @@ func aroundPlaceholders(part string, after lineRest) ([]span, bool) {
 // or it is a run of its own. That is so when the closing quote is in a run, which a placeholder takes
 // the place of, and another like it follows, in part or after it on its line (the run before the
 // placeholder of "<sha256@…>\t"keep me", the opening quote of "x"y<hmac@…>z)"a b"), or when it is
-// after part, beyond what the rule took, and a run begins after the opener (<hmac@…>"keep me"). A quote that no other closes
-// (password="a"b<hmac@…>c d) stays: what a rule reads after it the next time is all that is left of
-// the line. The openers are looked at from the last, as the closing quote may be a later one taken;
-// a scan from the end finds the quotes after each, so that it all takes linear time.
+// after part, beyond what the rule took, and a run begins after the opener (<hmac@…>"keep me"). When
+// the closing quote in a run is the last of its kind on the line, the opener is taken too, but for a
+// value that runs to the end of the line (password="a"b<hmac@…>c d): what a rule reads after it the
+// next time is the rest of the line, which the first pass took too. The openers are looked at from
+// the last, as the closing quote may be a later one taken; a scan from the end finds the quotes after
+// each, so that it all takes linear time.
 func withOpeners(part string, after lineRest, runs, openers []span) []span {
 	if len(openers) == 0 {
 		return runs
@@ -496,7 +505,7 @@ func withOpeners(part string, after lineRest, runs, openers []span) []span {
 		c := scan.next[k]
 		end, later := laterQuote(part, after, runs, c, scan.then[k], &beyond, k)
 
-		if c < 0 && (later < 0 || !own) || c >= 0 && !pairsAgain(taken[c], end, later) {
+		if c < 0 && (later < 0 || !own) || c >= 0 && !pairsAgain(taken[c], end, later, after.toEnd) {
 			continue
 		}
 
@@ -589,9 +598,10 @@ func laterQuote(part string, after lineRest, runs []span, c, then int, beyond *q
 
 // pairsAgain reports whether an opener whose closing quote is in part would pair with another quote
 // the next time: the closing one is taken, an opener taken or in a run that ends at end, and another
-// like it follows past that run at later, not glued to it (0"0""" keeps its quotes after 0"0"").
-func pairsAgain(taken bool, end, later int) bool {
-	return (taken || end >= 0) && later >= 0 && later != end
+// like it follows past that run at later, not glued to it (0"0""" keeps its quotes after 0"0""), or
+// none does and the value does not run to the end of the line (toEnd).
+func pairsAgain(taken bool, end, later int, toEnd bool) bool {
+	return (taken || end >= 0) && later != end && (later >= 0 || !toEnd)
 }
 
 // runEnd returns where the run that holds the byte at i ends, or -1 when none does; the runs are
@@ -623,7 +633,7 @@ func redactRuns(dst []byte, s string, runs []span, p placeholders, t *tracker, a
 // wholeValue is what a name rule puts in place of a value: its placeholder, or, when there are
 // placeholders in it, the placeholders of the runs around them.
 func wholeValue(value string, p placeholders) string {
-	if runs, ok := aroundPlaceholders(value, lineRest{}); ok {
+	if runs, ok := aroundPlaceholders(value, lineRest{toEnd: true}); ok {
 		return string(redactRuns(nil, value, runs, p, nil, 0))
 	}
 
@@ -926,7 +936,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 			continue
 		}
 
-		if runs, ok := aroundPlaceholders(found[start:end], ahead.rest(m[0]+end)); ok && out != found && !copies {
+		if runs, ok := aroundPlaceholders(found[start:end], ahead.restOf(sig, m[0]+end)); ok && out != found && !copies {
 			b = append(b, found[:start]...)
 			b = redactRuns(b, found[start:end], runs, p, t, m[0]+start)
 			b = append(b, found[end:]...)
@@ -1047,7 +1057,7 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 			continue
 		}
 
-		if runs, has := aroundPlaceholders(s[start:end], ahead.rest(end)); has && ok {
+		if runs, has := aroundPlaceholders(s[start:end], ahead.restOf(sig, end)); has && ok {
 			b = append(b, s[m[0]:start]...)
 			b = redactRuns(b, s[start:end], runs, p, t, start)
 			b = append(b, s[end:m[1]]...)

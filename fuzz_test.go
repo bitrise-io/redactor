@@ -90,18 +90,27 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 // that is redacted, as in 1.0.0: password: <hmac@…> # note 2.
 var maskedWithMore = regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret)[^\n]*<(?:hmac|sha256)@[0-9a-f]{8}>[ \t]+[^\n]*[0-9"]`) //nolint:gochecknoglobals
 
-// gluedToPlaceholder matches a placeholder with text glued to it that a rule takes with it when
-// redacted again, as in 1.0.0: the next entry of an env dump after a provider token
-// (<hmac@…>CI:true), quotes or closing brackets glued to a quoted value with more of a word after
-// them, an escape too (token:""0"0 becomes token:<hmac@…>"0, token:""0)0 token:<hmac@…>)0,
-// token="a"b"\nc token=<hmac@…>"\nc, token='abc')\nx token=<hmac@…>)\nx), and a & or a ; with
-// more after it glued to a quoted word after a space, quotes or closing brackets between them too
-// (password <hmac@…>&, pAsswd <hmac@…>"&, --token <hmac@…>;x), and anything but a space, a quote, ,
-// ; & or the start of a placeholder glued to a list or a map after a label (token:{}0 becomes
-// token:<hmac@…>0, token:{}!, token:{}<).
-var gluedToPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>(?:[A-Z][A-Z0-9_]*:|[)\]}"'` + "`" + `]+(?:\\.|[^\s,;&"'` + "`" + `)\]}\\]))|` + //nolint:gochecknoglobals
-	`(?:^|\s)<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}"'` + "`" + `]*(?:&|;\S)|` +
-	`[:=][ \t]*<(?:hmac|sha256)@[0-9a-f]{8}>(?:[^\s"'` + "`" + `,;&<]|<(?:$|[^hs]|h(?:$|[^m])|s(?:$|[^h])))`)
+// gluedToPlaceholder reports whether the redacted line once has a placeholder with text glued to it
+// that a rule takes with it when redacted again, as in 1.0.0: the next entry of an env dump after a
+// provider token (<hmac@…>CI:true); quotes or closing brackets glued to a quoted value after a label,
+// placeholders before it too, with more of a word after them, an escape too (token:""0"0 becomes token:<hmac@…>"0, token:""0)0
+// token:<hmac@…>)0, token="a"b"\nc token=<hmac@…>"\nc, token='abc')\nx token=<hmac@…>)\nx); a &
+// or a ; with more after it glued to a quoted word after a space, quotes or closing brackets between
+// them too (password <hmac@…>&, pAsswd <hmac@…>"&, --token <hmac@…>;x); and, when line has a list
+// or a map after a label, anything but a space, a quote, , ; & or the start of a placeholder glued to
+// a placeholder after a label (token:{}0 becomes token:<hmac@…>0, token:{}!, token:{}<).
+func gluedToPlaceholder(line, once string) bool {
+	return gluedEnvEntry.MatchString(once) || gluedAfterQuote.MatchString(once) || gluedSeparator.MatchString(once) ||
+		listAfterLabel.MatchString(line) && gluedAfterList.MatchString(once)
+}
+
+var (
+	gluedEnvEntry   = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>[A-Z][A-Z0-9_]*:`)                                                                                      //nolint:gochecknoglobals
+	gluedAfterQuote = regexp.MustCompile(`[:=\s][ \t]*(?:<(?:hmac|sha256)@[0-9a-f]{8}>)*<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}"'` + "`" + `]+(?:\\.|[^\s,;&"'` + "`" + `)\]}\\])`) //nolint:gochecknoglobals
+	gluedSeparator  = regexp.MustCompile(`(?:^|\s)<(?:hmac|sha256)@[0-9a-f]{8}>[)\]}"'` + "`" + `]*(?:&|;\S)`)                                                                 //nolint:gochecknoglobals
+	gluedAfterList  = regexp.MustCompile(`[:=][ \t]*<(?:hmac|sha256)@[0-9a-f]{8}>(?:[^\s"'` + "`" + `,;&<]|<(?:$|[^hs]|h(?:$|[^m])|s(?:$|[^h])))`)                             //nolint:gochecknoglobals
+	listAfterLabel  = regexp.MustCompile(`[:=][ \t]*[\[{]`)                                                                                                                    //nolint:gochecknoglobals
+)
 
 // blockedUserInfo matches the start of a URL whose user info holds a character that ends it for the
 // URL credentials rule (/ ? # " ' < >, placeholders left out). Another rule may hash that character
@@ -121,7 +130,7 @@ func redactsOnce(t *testing.T, session *Session, line string) {
 		line = strings.ReplaceAll(line, "://", ":/ /")
 	}
 
-	if once := session.Redact(line); !maskedWithMore.MatchString(once) && !gluedToPlaceholder.MatchString(once) &&
+	if once := session.Redact(line); !maskedWithMore.MatchString(once) && !gluedToPlaceholder(line, once) &&
 		session.Redact(once) != once {
 		t.Fatalf("Redact(%q) = %q changes when redacted again: %q", line, once, session.Redact(once))
 	}

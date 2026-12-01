@@ -4338,10 +4338,11 @@ func Test_Redact_AQuotedStringAfterABracketGluedToAValueIsTaken(t *testing.T) {
 	}
 }
 
-// A quote left out before a placeholder that a quote after it closes is taken when another quote
-// follows on the line, which the next pass would pair it with ("<sha256@…>\t"keep me"), and left
-// when none does (password="keep me"abc<hmac@…>x tail): what a rule reads after it is then all that
-// is left of the line, which the first pass took too. Either way redacting again changes nothing.
+// A quote left out before a placeholder that a quote in a run closes is taken, so that the next
+// pass does not read it as open and take the rest of the line ("<sha256@…>\t"keep me",
+// token="ab"cd<hmac@…> next). After a password or a secret it is left when no quote follows on the
+// line (password="keep me"abc<hmac@…>x tail): the next pass reads the rest of the line, which the
+// first pass took too. Either way redacting again changes nothing.
 func Test_Redact_AQuoteBeforeAPlaceholderPairsTheSameTheNextTime(t *testing.T) {
 	t.Parallel()
 
@@ -4357,6 +4358,21 @@ func Test_Redact_AQuoteBeforeAPlaceholderPairsTheSameTheNextTime(t *testing.T) {
 		once := s.Redact(line)
 		assert.Equal(t, once, s.Redact(once), line)
 		assert.NotContains(t, once, "keep", line)
+	}
+
+	for line, tail := range map[string]string{
+		`GITHUB_TOKEN="ghp"_<hmac@0123abcd> git push origin main`: " git push origin main",
+		`--token "abc"x<hmac@0123abcd> --verbose`:                 " --verbose",
+		`--token="abc"x<hmac@0123abcd> --verbose`:                 " --verbose",
+		`token="ab"cd<hmac@0123abcd> next`:                        " next",
+		`token: "ab"cd<hmac@0123abcd> next`:                       " next",
+		`api_key='prod'.<hmac@0123abcd> region=us`:                " region=us",
+		`curl -u "ci":<hmac@0123abcd> https://example.com/api`:    " https://example.com/api",
+	} {
+		once := s.Redact(line)
+		assert.Equal(t, once, s.Redact(once), line)
+		assert.True(t, strings.HasSuffix(once, "<hmac@0123abcd>"+tail), "%s: %s", line, once)
+		assert.NotRegexp(t, `["']`, once, line)
 	}
 }
 

@@ -277,7 +277,7 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 		}
 
 		if told && refPlaceholder.MatchString(found[start:end]) {
-			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p)...)
+			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p, strings.Contains(sig.Regex, "${value:toEndOfLine}"))...)
 
 			continue
 		}
@@ -360,7 +360,7 @@ func refURLTail(s string, start, end int, p placeholders) []refEdit {
 	case tail == "":
 		return nil
 	case refPlaceholder.MatchString(tail):
-		return refAroundPlaceholders(s, start, end, p)
+		return refAroundPlaceholders(s, start, end, p, false)
 	}
 
 	return []refEdit{{start: start, end: end, text: p.of(s[start:end])}}
@@ -452,10 +452,10 @@ func refStretches(part string) []refStretch {
 
 // refTakeOpeners takes the last quote left out at the start of a stretch with it when, left in
 // clear, it would pair with another quote than the one that closes it: that one is in an edit, or is
-// a quote taken already, and another like it follows in part or in rest, the line after part; or
-// there is none in part, one is in rest and the stretch has an edit. Stretches are looked at from the
-// last.
-func refTakeOpeners(part, rest string, stretches []refStretch) {
+// a quote taken already, and another like it follows in part or in rest, the line after part, or
+// none does and the value does not run to the end of the line (toEnd); or there is none in part,
+// one is in rest and the stretch has an edit. Stretches are looked at from the last.
+func refTakeOpeners(part, rest string, stretches []refStretch, toEnd bool) {
 	taken := map[int]bool{}
 	covered := func(i int) bool { return taken[i] || refInEdit(stretches, i) }
 
@@ -478,7 +478,7 @@ func refTakeOpeners(part, rest string, stretches []refStretch) {
 
 			later := strings.Index(part[from:]+rest, q)
 
-			again = covered(c) && later >= 0 && from+later != refEditEnd(stretches, c)
+			again = covered(c) && refPairsAgain(later, from, refEditEnd(stretches, c), toEnd)
 		}
 
 		if !again {
@@ -493,6 +493,17 @@ func refTakeOpeners(part, rest string, stretches []refStretch) {
 
 		st.from = st.opener
 	}
+}
+
+// refPairsAgain reports whether the opener pairs with another quote than its closing one: the next
+// one, later past from (-1 for none), is not glued to the edit that ends at editEnd, or there is none
+// and the value does not run to the end of the line.
+func refPairsAgain(later, from, editEnd int, toEnd bool) bool {
+	if later < 0 {
+		return !toEnd
+	}
+
+	return from+later != editEnd
 }
 
 // refEditEnd returns where the core that holds the byte at i and gets a placeholder ends, or -1.
@@ -520,8 +531,9 @@ func refInEdit(stretches []refStretch, i int) bool {
 // refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
 // of s[start:end]: each stretch between two of them, or before the first or after the last, without
 // delimiters at its ends, when anything is left and it is not separators alone between two
-// placeholders, with the quotes refTakeOpeners takes.
-func refAroundPlaceholders(s string, start, end int, p placeholders) []refEdit {
+// placeholders, with the quotes refTakeOpeners takes; toEnd is set for a value that runs to the end of
+// the line.
+func refAroundPlaceholders(s string, start, end int, p placeholders, toEnd bool) []refEdit {
 	part := s[start:end]
 
 	rest := s[end:]
@@ -530,7 +542,7 @@ func refAroundPlaceholders(s string, start, end int, p placeholders) []refEdit {
 	}
 
 	stretches := refStretches(part)
-	refTakeOpeners(part, rest, stretches)
+	refTakeOpeners(part, rest, stretches, toEnd)
 
 	var edits []refEdit
 
@@ -546,7 +558,7 @@ func refAroundPlaceholders(s string, start, end int, p placeholders) []refEdit {
 // refWholeValue is what a name rule puts in place of a value.
 func refWholeValue(value string, p placeholders) string {
 	if refPlaceholder.MatchString(value) {
-		return refApply(value, refAroundPlaceholders(value, 0, len(value), p))
+		return refApply(value, refAroundPlaceholders(value, 0, len(value), p, true))
 	}
 
 	return p.of(refUnquote(value))

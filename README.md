@@ -106,7 +106,8 @@ Other behaviour worth knowing:
   `_`, `-`) up to the prefix, within 128 bytes (`SwiftCachingUpload 0~7yPI…hf_…==`). Anywhere else
   they are taken, as in 1.0.0: after an escape (`\n`, `\u003c`, `\x22`, `\x1b[0K`, `%2F`, `=3D`),
   after a letter or a digit outside such a key (`0xghp_…`), and after anything else. A Hugging Face
-  token is `hf_` and 30 letters and digits or more, as in 1.0.0.
+  token is `hf_` and 30 letters and digits or more, as in 1.0.0. A `github_pat_` token is now
+  matched by a signature of its own, named `GitHub fine-grained token` (it was `GitHub token`).
 - **A path to a file after an `Authorization` label is kept**: one that starts with `/`, `~/`, `./`
   or `../`, has a directory named by a word in it (`~` counts), and ends in a file name with letters
   after its dot (`grep -F -- authorization= /root/.bazelrc`, `~/.netrc`). `./secret.token` and
@@ -262,12 +263,15 @@ its start that, left in clear, would pair with another quote the next time a rul
 one that a quote in a run closes, when another like it follows on the line
 (`password: "x"y<hmac@…>z)"a b"` becomes `password: <hmac@…><hmac@…><hmac@…>)"<hmac@…>"`, and the
 quote before `<sha256@…>` in `"token":"<sha256@…>\t"keep me"` gets a placeholder of its own), or
-one closed past what the rule took, when the run after it has text (`<hmac@…>"keep me"`). A quote that nothing after it closes
-stays, as what a rule reads after it the next time is the rest of the line, which the first pass
-took too (`password="keep me"abc<hmac@…>x tail`); between two placeholders a run of nothing but those,
-`,;:=&#`, backslashes and escaped line breaks (`\n`) is left too. Anything else is redacted, `#=`,
-`:` or `\n` after the last placeholder included, as they may be part of a password
-(`password=<sha256@…>\nasty` becomes `password=<sha256@…><hmac@…>`). So `token=<sha256@…>suffix`
+one closed past what the rule took, when the run after it has text (`<hmac@…>"keep me"`). It is
+taken too when the quote in a run that closes it is the last of its kind on the line, or the next
+pass reads it as open and takes the rest of the line (`token="ab"cd<hmac@…> next` becomes
+`token=<hmac@…><hmac@…> next`), but for a password or a secret that runs to the end of the line
+(`toEndOfLine`): there the quote stays, as what a rule reads after it the next time is the rest of
+the line, which the first pass took too (`password="keep me"abc<hmac@…>x tail`); between two
+placeholders a run of nothing but those, `,;:=&#`, backslashes and escaped line breaks (`\n`) is
+left too. Anything else is redacted, `#=`, `:` or `\n` after the last placeholder included, as
+they may be part of a password (`password=<sha256@…>\nasty` becomes `password=<sha256@…><hmac@…>`). So `token=<sha256@…>suffix`
 becomes `token=<sha256@…><hmac@…>`, an `API_TOKEN` of `foo <sha256@…> bar` becomes
 `<hmac@…> <sha256@…> <hmac@…>`, a `SIGNING_KEY` of `"<sha256@…>", "abc"` becomes
 `"<sha256@…>", "<hmac@…>"`, and an env value, or what a rule would replace (after a label, in the

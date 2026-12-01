@@ -210,6 +210,8 @@ func (sig *Signature) compile(skipSets map[string][]string, values map[string]st
 		return fmt.Errorf("signature %q: unknown part %q", sig.Name, sig.Part)
 	}
 
+	sig.toEndOfLine = strings.Contains(sig.Regex, valuePrefix+"toEndOfLine}")
+
 	if sig.CompiledRegex == nil {
 		if sig.Regex == "" {
 			return fmt.Errorf("signature %q: no regex", sig.Name)

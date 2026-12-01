@@ -222,7 +222,7 @@ var goldenReviewLines = []string{ //nolint:gochecknoglobals
 
 // goldenRound5Lines are the lines the fifth review probed with: quoted values with a quote or a
 // bracket glued to their closing quote and more after it, placeholders in them, and escapes that begin
-// a password.
+// a password, and the sixth: quotes glued before a placeholder in a bounded value.
 func goldenRound5Lines() []string {
 	token := "ghp_" + rep("aB3dE5gH7jK9", 3) + "abcd"
 
@@ -248,6 +248,13 @@ func goldenRound5Lines() []string {
 		`&keY= "0"0&"`,
 		`token: "<hmac@0123abcd>"keep me" after`,
 		`password="keep me"abc<hmac@0123abcd>x"y tail`,
+		`GITHUB_TOKEN="ghp"_<hmac@0123abcd> git push origin main`,
+		`--token "abc"x<hmac@0123abcd> --verbose`,
+		`--token="abc"x<hmac@0123abcd> --verbose`,
+		`token="ab"cd<hmac@0123abcd> next`,
+		`token: "ab"cd<hmac@0123abcd> next`,
+		`api_key='prod'.<hmac@0123abcd> region=us`,
+		`curl -u "ci":<hmac@0123abcd> https://example.com/api`,
 	}
 }
 

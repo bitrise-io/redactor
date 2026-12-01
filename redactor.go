@@ -179,6 +179,8 @@ type Signature struct {
 	prefilter *prefilter
 	// match runs the regexp more cheaply; nil runs it as it is.
 	match *matchPath
+	// toEndOfLine is set when Regex takes a ${value:toEndOfLine}.
+	toEndOfLine bool
 }
 
 // Redactor is a config-bound factory for Sessions. It holds no secret values and performs no redaction
