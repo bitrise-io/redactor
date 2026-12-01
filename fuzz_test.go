@@ -67,6 +67,10 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add(`&keY= #"10""`, "0", " ", "1")
 	f.Add(`&keY= 0"0""'0`, "0", " ", "1")
 
+	// A declared secret masked next to a placeholder that was in the line, which stays whole.
+	f.Add("pw=<hmac@0123abcd>suffix user=alice", "", "alice", "")
+	f.Add("password=<hmac@0123abcd>alice", "", "alice", "")
+
 	f.Fuzz(func(t *testing.T, line, key, secret1, secret2 string) {
 		session := r.NewSession(WithKey("fuzz"))
 		session.AddSecrets(secret1, secret2)

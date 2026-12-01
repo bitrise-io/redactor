@@ -881,8 +881,9 @@ func (s *Session) refTracked(str string, runs []span, steps []func(string) []ref
 		var passes [][]refEdit
 
 		size := len(str)
+		kept := refPlaceholder.FindAllString(str, -1)
 		str = run(str, &passes)
-		str = refMask(str, refFollow(size, runs, passes), s.placeholders)
+		str = refMaskKeeping(str, refFollow(size, runs, passes), s.placeholders, kept)
 	}
 
 	return run(str, nil)
@@ -983,6 +984,34 @@ func refMask(str string, regions []span, p placeholders) string {
 
 	for _, r := range joined {
 		edits = append(edits, refEdit{start: r.start, end: r.end, text: p.of(str[r.start:r.end])})
+	}
+
+	return refApply(str, edits)
+}
+
+// refMaskKeeping is refMask that leaves each placeholder that is one of kept whole, and masks each
+// stretch of a region between those on its own.
+func refMaskKeeping(str string, regions []span, p placeholders, kept []string) string {
+	var edits []refEdit
+
+	for _, r := range refJoin(regions) {
+		from := r.start
+
+		for _, loc := range refPlaceholder.FindAllStringIndex(str[r.start:r.end], -1) {
+			if !slices.Contains(kept, str[r.start+loc[0]:r.start+loc[1]]) {
+				continue
+			}
+
+			if from < r.start+loc[0] {
+				edits = append(edits, refEdit{start: from, end: r.start + loc[0], text: p.of(str[from : r.start+loc[0]])})
+			}
+
+			from = r.start + loc[1]
+		}
+
+		if from < r.end || from == r.start {
+			edits = append(edits, refEdit{start: from, end: r.end, text: p.of(str[from:r.end])})
+		}
 	}
 
 	return refApply(str, edits)
@@ -1762,6 +1791,24 @@ func TestADeclaredSecretATemplateCopiesIsMasked(t *testing.T) {
 
 	require.NotContains(t, declared.RedactKeyValue("SOME_VALUE", "abcdef"), "abc")
 	require.Equal(t, declared.refKeyValue("SOME_VALUE", "abcdef"), declared.RedactKeyValue("SOME_VALUE", "abcdef"))
+}
+
+// A placeholder that was in the line stays whole when a template copies a declared secret next to it.
+func TestACopiedDeclaredSecretKeepsAPlaceholderWhole(t *testing.T) {
+	t.Parallel()
+
+	for _, re := range []string{`pw=(\S+) user=(\S+)`, `\bpw=(\S+) user=(\S+)`} {
+		sig := Signature{Name: "Reordered", Part: PartContents, Regex: re, Replace: "user=$2 pw=[REDACTED]"}
+		s := mustNew(t, &Config{Signatures: []Signature{sig}}).NewSession(WithKey("k"))
+		s.AddSecrets("alice")
+
+		line := "pw=<hmac@0123abcd>suffix user=alice"
+		got := s.Redact(line)
+
+		require.Contains(t, got, "<hmac@0123abcd>", re)
+		require.NotContains(t, got, "alice", re)
+		require.Equal(t, s.refRedact(line), got, re)
+	}
 }
 
 func TestTheReferenceExpandsValuesAsTheConfigDoes(t *testing.T) {

@@ -193,7 +193,7 @@ func (s *Session) redactLine(str string, runs []span) string {
 func (s *Session) redactTracked(str string, runs []span, passes func(string, *tracker) string) string {
 	if len(runs) > 0 {
 		t := &tracker{runs: runs}
-		str = mask(passes(str, t), t.regions(), s.placeholders)
+		str = maskKeeping(passes(str, t), t.regions(), s.placeholders, placeholdersOf(str))
 	}
 
 	return passes(str, nil)
@@ -245,6 +245,13 @@ func mergeTouching(spans []span) []span {
 // mask replaces each of the runs, sorted and apart, with the placeholder of what it covers: for a
 // declared secret on its own this is exactly Placeholder(secret).
 func mask(str string, runs []span, p placeholders) string {
+	return maskKeeping(str, runs, p, nil)
+}
+
+// maskKeeping is mask with the placeholders in kept left whole inside a run, and what is between
+// them masked on its own. A template that copies a declared secret stretches its run over all it put
+// in, which may hold a placeholder that was in the string before.
+func maskKeeping(str string, runs []span, p placeholders, kept map[string]bool) string {
 	if len(runs) == 0 {
 		return str
 	}
@@ -255,13 +262,45 @@ func mask(str string, runs []span, p placeholders) string {
 
 	for _, run := range runs {
 		b.WriteString(str[cursor:run.start])
-		b.WriteString(p.of(str[run.start:run.end]))
+		cursor = run.start
+
+		if len(kept) > 0 {
+			for _, at := range anyPlaceholder.FindAllStringIndex(str[run.start:run.end], -1) {
+				if placeholder := str[run.start+at[0] : run.start+at[1]]; kept[placeholder] {
+					if cursor < run.start+at[0] {
+						b.WriteString(p.of(str[cursor : run.start+at[0]]))
+					}
+
+					b.WriteString(placeholder)
+					cursor = run.start + at[1]
+				}
+			}
+		}
+
+		if cursor < run.end || cursor == run.start {
+			b.WriteString(p.of(str[cursor:run.end]))
+		}
+
 		cursor = run.end
 	}
 
 	b.WriteString(str[cursor:])
 
 	return b.String()
+}
+
+// placeholdersOf is the set of the placeholders in str.
+func placeholdersOf(str string) map[string]bool {
+	if !hasPlaceholderMarker(str) {
+		return nil
+	}
+
+	set := map[string]bool{}
+	for _, at := range anyPlaceholder.FindAllStringIndex(str, -1) {
+		set[str[at[0]:at[1]]] = true
+	}
+
+	return set
 }
 
 // tracker follows the runs of declared secrets through the passes that put placeholders in a string.

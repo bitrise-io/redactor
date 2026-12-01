@@ -1188,6 +1188,15 @@ func Test_Redact_ACustomRuleKeepsPlaceholdersWhole(t *testing.T) {
 			require.True(t, strings.HasPrefix(got, "user=alice pw="), re)
 			require.NotContains(t, got, "suffix", re)
 			require.Regexp(t, `^user=alice pw=`+placeholderShape+`$`, s.Redact("pw=abc user=alice"), re)
+
+			declared := mustNew(t, &redactor.Config{Signatures: []redactor.Signature{sig}}).NewSession()
+			declared.AddSecrets("alice")
+
+			got = declared.Redact("pw=" + placeholder + "suffix user=alice")
+			require.Contains(t, got, placeholder, re)
+			require.NotContains(t, got, "alice", re)
+			require.NotContains(t, got, "suffix", re)
+			require.Equal(t, got, declared.Redact(got), re)
 		}
 	}
 }
