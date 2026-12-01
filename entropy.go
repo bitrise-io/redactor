@@ -96,6 +96,10 @@ var (
 	forgeURLBefore = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?/\S*$`)
 	gitObjectAfter = regexp.MustCompile(`^` + gitObjectPath + `/`)
 	gitObjectName  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+	// forgeGitObjectURL matches a forge URL whose path is only an owner, a repository, a git object path
+	// and one object, each in a group after the host's, for gitObjectURLNames to judge.
+	forgeGitObjectURL = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?` +
+		`/([A-Za-z0-9][A-Za-z0-9._-]*)/([A-Za-z0-9][A-Za-z0-9._-]*)/(?:-/)?` + gitObjectPath + `/([A-Za-z0-9][A-Za-z0-9._-]*)$`)
 )
 
 // publicBlock matches a block that holds nothing secret, from its BEGIN line to its END line or, cut
@@ -136,11 +140,11 @@ func isForgeHost(host string) bool {
 }
 
 // forgeURLAt reports whether re, which starts at two slashes and has the host of a URL in its first
-// group, matches s from one of its // with the host of a forge: an earlier URL in s does not hide a
-// later one (https://ci.example.com/?to=https://gitlab.com/…).
-func forgeURLAt(re *regexp.Regexp, s string) bool {
+// group, matches s from one of its // with the host of a forge, and accept, unless nil, takes the
+// match: an earlier URL in s does not hide a later one (https://ci.example.com/?to=https://gitlab.com/…).
+func forgeURLAt(re *regexp.Regexp, s string, accept func([]string) bool) bool {
 	for i := strings.Index(s, "//"); i >= 0; {
-		if m := re.FindStringSubmatch(s[i:]); m != nil && isForgeHost(m[1]) {
+		if m := re.FindStringSubmatch(s[i:]); m != nil && isForgeHost(m[1]) && (accept == nil || accept(m)) {
 			return true
 		}
 
@@ -184,7 +188,15 @@ func randomAt(value string, word, start, end int) bool {
 // gitObjectInURL reports whether the token value[start:end] is a git object that a forge URL names
 // (gitPathBefore).
 func gitObjectInURL(value string, start, end int) bool {
-	return gitObjectName.MatchString(value[start:end]) && forgeURLAt(gitPathBefore, value[max(0, start-gitPathWindow):start])
+	return gitObjectName.MatchString(value[start:end]) && forgeURLAt(gitPathBefore, value[max(0, start-gitPathWindow):start], nil)
+}
+
+// gitObjectURLNames reports whether a match of forgeGitObjectURL names an owner and a repository that
+// are plain words (urlPathWord), as BitriseIO and iOS-App are, and a commit hash or a plain ref.
+func gitObjectURLNames(m []string) bool {
+	plain := func(s string) bool { return urlPathWord(s) == len(s) }
+
+	return plain(m[2]) && plain(m[3]) && (gitObjectName.MatchString(m[4]) || plain(m[4]))
 }
 
 // inAbsolutePath reports whether the token value[start:end] is a part of an absolute path that holds
@@ -467,6 +479,19 @@ type pathShape struct {
 	gitObject      bool
 }
 
+// once returns a func that reports what check does, calling it only the first time.
+func once(check func() bool) func() bool {
+	done, ok := false, false
+
+	return func() bool {
+		if !done {
+			done, ok = true, check()
+		}
+
+		return ok
+	}
+}
+
 // pathParts returns the parts of value[start:end] between its slashes that look random, and the shape
 // of the others, which is not ok when one of them is neither random nor a word.
 func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
@@ -475,23 +500,13 @@ func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 		shape pathShape
 	)
 
+	url := value[max(0, start-gitPathWindow):end]
+
 	// A - is no part to judge only before a git object path (/-/commit/, not /-/hooks/), in a forge
-	// URL, which is found once, at the first such -.
-	forge := -1
-	forgeDash := func(to int) bool {
-		if !gitObjectAfter.MatchString(value[min(to+1, end):end]) {
-			return false
-		}
-
-		if forge < 0 {
-			forge = 0
-			if forgeURLAt(forgeURLBefore, value[max(0, start-gitPathWindow):end]) {
-				forge = 1
-			}
-		}
-
-		return forge == 1
-	}
+	// URL. A part that is no pathWord passes for one in a forge URL that names only an owner, a
+	// repository and a git object (BitriseIO/iOS-App/commit/<sha>).
+	forgeURL := once(func() bool { return forgeURLAt(forgeURLBefore, url, nil) })
+	forgeName := once(func() bool { return forgeURLAt(forgeGitObjectURL, url, gitObjectURLNames) })
 
 	for from := start; from < end; {
 		to := strings.IndexByte(value[from:end], '/')
@@ -502,10 +517,10 @@ func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 		}
 
 		switch {
-		case to == from, value[from:to] == "-" && forgeDash(to):
+		case to == from, value[from:to] == "-" && gitObjectAfter.MatchString(value[min(to+1, end):end]) && forgeURL():
 		case randomAt(value, word, from, to):
 			parts = append(parts, span{start: from, end: to})
-		case pathWord.MatchString(value[from:to]):
+		case pathWord.MatchString(value[from:to]) || forgeName():
 			shape.words++
 			shape.longest = max(shape.longest, to-from)
 			shape.gitObject = shape.gitObject || gitObjectInURL(value, from, to)

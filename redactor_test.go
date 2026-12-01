@@ -3816,6 +3816,36 @@ func Test_RedactKeyValue_AGitObjectInAURLIsKept(t *testing.T) {
 	}
 }
 
+// An owner or a repository that is no lowercase word (BitriseIO, iOS-App) does not hide the git object
+// a forge URL names, unless it looks random, or the host is no forge's.
+func Test_RedactKeyValue_AGitObjectInAURLWithAMixedCaseOwnerIsKept(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	const (
+		sha    = "0123456789abcdef0123456789abcdef01234567"
+		random = "Qx7vWz2Lm9Kp4Rt8Ys3N"
+	)
+
+	for _, value := range []string{
+		"https://github.com/BitriseIO/iOS-App/commit/" + sha,
+		"https://gitlab.com/BitriseIO/iOS-App/-/commit/" + sha,
+		"https://github.com/BitriseIO/iOS-App/tree/Release-2",
+	} {
+		assert.Equal(t, value, s.RedactKeyValue("BUILD_LOG", value))
+	}
+
+	for _, value := range []string{
+		"https://github.com/" + random + "/app/commit/" + sha,
+		"https://github.com/BitriseIO/" + random + "/commit/" + sha,
+		"https://ci.example.com/BitriseIO/iOS-App/commit/" + sha,
+		"https://github.com/BitriseIO/iOS-App/commit/" + sha + "/" + random,
+	} {
+		assert.NotContains(t, s.RedactKeyValue("BUILD_LOG", value), sha[:32], value)
+	}
+}
+
 // On a forge, /-/ is skipped only before a git object path; any other /-/ path is taken whole, as
 // 1.0.0 did.
 func Test_RedactKeyValue_AForgeDashOnlyBeforeAGitObject(t *testing.T) {
