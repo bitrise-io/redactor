@@ -35,6 +35,38 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add("HUNTER_TWO", "KEY_VARS", "", "")
 	f.Add("HUNTER_TWO, OTHER_ONE", "PIN_ENVS", "", "")
 
+	// A declared secret with a ( glued to it, which a rule takes as it does with nothing declared.
+	f.Add(`say password=hunter2(`, "0", "say password=hunter2", "0")
+
+	// The documented URL user-info exception: another rule hashes what ends the user info first.
+	f.Add(`://&keY=#&@`, "0", "0", "0")
+	f.Add(`://&keY=/&@`, "0", "0", "0")
+	f.Add(`://@&keY=#&@`, "0", "0", "0")
+	f.Add(`:/\/&keY=#&@`, "0", "0", "0")
+	f.Add(`://&keY= #&@`, "0", "0", " ")
+
+	// The documented exception for a & or a quote glued to a quoted word after a password label.
+	f.Add(`pAsswd ''&`, "", "0", "0")
+	f.Add(`pAsswd ''"&`, "", "0", "0")
+	f.Add(`pAsswd ''"1`, "", "0", "0")
+
+	// The documented exception for text glued to a placeholder after a label with a list or a map.
+	f.Add(`token:{}0`, "0", "", "1")
+	f.Add(`token:{}!`, "0", "0", "0")
+	f.Add(`token:{}<`, "0", "0", "0")
+
+	// Quotes and separators left around the placeholder of a declared space, which the next pass may pair or take.
+	f.Add(`&keY= "0"""&"0`, "0", " ", "1")
+	f.Add(`&keY="" "0"0&0"`, "0", "1", " ")
+	f.Add(`&keY= ";"0&"`, "0", "1", " ")
+	f.Add("&keY= \";'0\"0\f0\"", "0", "1", " ")
+	f.Add(`&keY= ";'0"0(&"`, "0", "1", " ")
+	f.Add(`&keY= ";'0"0'&"`, "0", "1", " ")
+	f.Add(`&keY= ";'0"0&"`, "0", "1", " ")
+	f.Add(`&keY= 1"10"&"`, "0", " ", "0")
+	f.Add(`&keY= #"10""`, "0", " ", "1")
+	f.Add(`&keY= 0"0""'0`, "0", " ", "1")
+
 	f.Fuzz(func(t *testing.T, line, key, secret1, secret2 string) {
 		session := r.NewSession(WithKey("fuzz"))
 		session.AddSecrets(secret1, secret2)
