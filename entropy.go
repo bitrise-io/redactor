@@ -511,8 +511,9 @@ func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 
 // withoutRepository is the parts of the token value[start:end] without its last segment, the name of
 // a repository before .git, which is no secret though it may look like one (a hash). A part that held
-// the name and more ends before the name, and what is left of it stays a part unless each of its
-// segments is a word that does not look random, as an owner is (acme/<hash>.git).
+// the name and more ends before the name, and what is left of it stays a part unless it does not look
+// random as a whole and each of its segments is a word that does not either, as an owner is
+// (acme/<hash>.git).
 func withoutRepository(value string, word, start, end int, parts []span) []span {
 	name := start + strings.LastIndexByte(value[start:end], '/') + 1
 
@@ -523,7 +524,7 @@ func withoutRepository(value string, word, start, end int, parts []span) []span 
 		case sp.end < name:
 			kept = append(kept, sp)
 		case sp.start < name-1:
-			if !wordsAlone(value, word, sp.start, name-1) {
+			if randomAt(value, word, sp.start, name-1) || !wordsAlone(value, word, sp.start, name-1) {
 				kept = append(kept, span{start: sp.start, end: name - 1})
 			}
 		}

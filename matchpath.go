@@ -919,6 +919,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
 	last := 0
 	ahead := newLineAhead(s)
+	kept := newPlaceholderSpans(s)
 
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
@@ -926,7 +927,23 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 		last = m[1]
 
 		out, start, end, copies := sig.replaceFound(found, p)
-		if keep := urlPasswordEnd(s, m[0], m[1]); keep > 0 && out != found {
+		if out == found {
+			b = append(b, found...)
+
+			continue
+		}
+
+		if from, to, cut := kept.outside(m[0]+start, m[0]+end); cut {
+			b = redactOutside(b, s, m, from, to, ahead.restOf(sig, to), p, t)
+
+			continue
+		}
+
+		if copies {
+			out = sig.copyKeepingPlaceholders(found, out, ahead.restOf(sig, m[1]), p)
+		}
+
+		if keep := urlPasswordEnd(s, m[0], m[1]); keep > 0 {
 			if copies {
 				end = len(found)
 			}
@@ -936,7 +953,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 			continue
 		}
 
-		if runs, ok := aroundPlaceholders(found[start:end], ahead.restOf(sig, m[0]+end)); ok && out != found && !copies {
+		if runs, ok := aroundPlaceholders(found[start:end], ahead.restOf(sig, m[0]+end)); ok && !copies {
 			b = append(b, found[:start]...)
 			b = redactRuns(b, found[start:end], runs, p, t, m[0]+start)
 			b = append(b, found[end:]...)
@@ -944,10 +961,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 			continue
 		}
 
-		if out != found {
-			t.add(m[0]+start, m[0]+end, len(out)-start-(len(found)-end), copies)
-		}
-
+		t.add(m[0]+start, m[0]+end, len(out)-start-(len(found)-end), copies)
 		b = append(b, out...)
 	}
 
@@ -958,7 +972,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 // found the part is that the placeholder took the place of, and whether what took its place may have
 // a copy of some of that part in it: it may when what the template keeps is not what found starts and
 // ends with, and that part is then all of found. A caller puts placeholders around the ones already
-// in that part (aroundPlaceholders) when it may not have a copy.
+// in that part (aroundPlaceholders).
 func (sig *Signature) replaceFound(found string, p placeholders) (string, int, int, bool) {
 	// A match whose value is a bare shell variable reference carries no literal secret — leave it
 	// intact instead of over-redacting.
@@ -1034,6 +1048,7 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 	b := make([]byte, 0, len(s)+len(matches)*len(RedactedMarker))
 	last := 0
 	ahead := newLineAhead(s)
+	kept := newPlaceholderSpans(s)
 
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
@@ -1047,6 +1062,12 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 		}
 
 		start, end, ok := sig.replaced(s, m)
+		if from, to, cut := kept.outside(start, end); cut {
+			b = redactOutside(b, s, m, from, to, ahead.restOf(sig, to), p, t)
+
+			continue
+		}
+
 		if keep := urlPasswordEnd(s, m[0], m[1]); keep > 0 {
 			if !ok {
 				end = m[1]
@@ -1066,16 +1087,95 @@ func replaceInOnePass(sig *Signature, s string, p placeholders, t *tracker) stri
 		}
 
 		replace := p.of(unquote(s[start:end]))
+		if runs, has := aroundPlaceholders(s[start:end], ahead.restOf(sig, end)); has && !ok {
+			replace = string(redactRuns(nil, s[start:end], runs, p, nil, 0))
+		}
+
 		before := len(b)
 
 		if sig.Replace == "" {
 			b = append(b, replace...)
 		} else {
-			b = sig.CompiledRegex.ExpandString(b, strings.Replace(sig.Replace, "[REDACTED]", replace, 1), s, m)
+			b = sig.CompiledRegex.ExpandString(b, sig.withPart(replace), s, m)
 		}
 
 		t.add(start, end, len(b)-before-(start-m[0])-(m[1]-end), !ok)
 	}
 
 	return string(append(b, s[last:]...))
+}
+
+// copyKeepingPlaceholders is out, what found becomes with a template that may copy what it replaces,
+// with the placeholders in found kept and placeholders of their own around them.
+func (sig *Signature) copyKeepingPlaceholders(found, out string, after lineRest, p placeholders) string {
+	runs, has := aroundPlaceholders(found, after)
+	if !has {
+		return out
+	}
+
+	return sig.CompiledRegex.ReplaceAllString(found, sig.withPart(string(redactRuns(nil, found, runs, p, nil, 0))))
+}
+
+// withPart is the signature's Replace with part in place of [REDACTED], a $ in it escaped.
+func (sig *Signature) withPart(part string) string {
+	return strings.Replace(sig.Replace, "[REDACTED]", strings.ReplaceAll(part, "$", "$$"), 1)
+}
+
+// placeholderSpans are the placeholders of a string, so that a match that cuts one is kept out of it.
+type placeholderSpans struct {
+	found [][]int
+	at    int
+}
+
+func newPlaceholderSpans(s string) *placeholderSpans {
+	if !hasPlaceholderMarker(s) {
+		return &placeholderSpans{}
+	}
+
+	return &placeholderSpans{found: anyPlaceholder.FindAllStringIndex(s, -1)}
+}
+
+// outside returns start and end moved out of a placeholder that either one cuts, and whether one
+// did. The spans it is asked about do not go back, so that it reads the placeholders once.
+func (ps *placeholderSpans) outside(start, end int) (int, int, bool) {
+	for ps.at < len(ps.found) && ps.found[ps.at][1] <= start {
+		ps.at++
+	}
+
+	cut := false
+	if ps.at < len(ps.found) && ps.found[ps.at][0] < start {
+		start, cut = ps.found[ps.at][1], true
+	}
+
+	for j := ps.at; j < len(ps.found) && ps.found[j][0] < end; j++ {
+		if end < ps.found[j][1] {
+			end, cut = ps.found[j][0], true
+
+			break
+		}
+	}
+
+	return start, end, cut
+}
+
+// redactOutside appends what the match m of s becomes when what it replaces cuts a placeholder: only
+// s[from:to], what it replaces outside the placeholders, is redacted, around the placeholders in it,
+// and the rest of the match stays as it is. Replace's template is not used, as it may not keep the
+// placeholder whole.
+func redactOutside(dst []byte, s string, m []int, from, to int, after lineRest, p placeholders, t *tracker) []byte {
+	if from >= to {
+		return append(dst, s[m[0]:m[1]]...)
+	}
+
+	dst = append(dst, s[m[0]:from]...)
+
+	if runs, has := aroundPlaceholders(s[from:to], after); has {
+		dst = redactRuns(dst, s[from:to], runs, p, t, from)
+	} else {
+		placeholder := p.of(unquote(s[from:to]))
+		t.add(from, to, len(placeholder), false)
+		dst = append(dst, placeholder...)
+	}
+
+	return append(dst, s[to:m[1]]...)
 }

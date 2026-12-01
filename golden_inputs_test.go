@@ -356,6 +356,9 @@ var goldenReviewEnvs = [][2]string{ //nolint:gochecknoglobals
 	{"_KEYS", "OTHER_ENV_NAME,NEXT_ONE"},
 	{"SourceKeys", "OTHER_ENV_NAME,NEXT_ONE"},
 	{"COPY_ENV_NAMES", "OTHER_ENV_NAME,NEXT_ONE"},
+	{"BUILD_LOG", "qz8x-Kp3/mv7w-Rt2/ly5n-Hc9/bd4j-Wf6/tg1s-Ny0/repo.git"},
+	{"KEY_VARS", "HUNTER_TWO"},
+	{"PIN_VARS", "HUNTER_TWO"},
 }
 
 // goldenDeclaredSecrets and goldenDeclaredLines are declared secrets and lines next to them.

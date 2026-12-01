@@ -27,7 +27,7 @@ func randomString(r *rand.Rand, tree *syntax.Regexp) string {
 		case 2:
 			b.WriteString([]string{" ", "=", ":", "\n", "'", "$", "é"}[r.Intn(7)])
 		default:
-			b.WriteString([]string{"$FOO", "${BAR}", "\"$X\" \\", "key=$K", "Token: $T"}[r.Intn(5)])
+			b.WriteString([]string{"$FOO", "${BAR}", "\"$X\" \\", "key=$K", "Token: $T", "<hmac@12345678>", "<sha256@0a1b2c3d>"}[r.Intn(7)])
 		}
 	}
 

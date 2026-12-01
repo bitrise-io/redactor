@@ -266,6 +266,18 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
+		toEnd := strings.Contains(sig.Regex, "${value:toEndOfLine}")
+
+		if from, to, cut := refOutsidePlaceholders(s, m[0]+start, m[0]+end); cut {
+			edits = append(edits, refOutsideEdits(s, from, to, p, toEnd)...)
+
+			continue
+		}
+
+		if !told {
+			out = refCopyKeepingPlaceholders(sig, re, s, m, out, p, toEnd)
+		}
+
 		if keep := refURLKeep(found); keep > 0 && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
 			if !told {
 				end = len(found)
@@ -277,7 +289,7 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 		}
 
 		if told && refPlaceholder.MatchString(found[start:end]) {
-			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p, strings.Contains(sig.Regex, "${value:toEndOfLine}"))...)
+			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p, toEnd)...)
 
 			continue
 		}
@@ -289,6 +301,56 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 }
 
 var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
+
+// refOutsideEdits are the edits for s[from:to], what a match that cuts a placeholder replaces
+// outside it.
+func refOutsideEdits(s string, from, to int, p placeholders, toEnd bool) []refEdit {
+	switch {
+	case from >= to:
+		return nil
+	case refPlaceholder.MatchString(s[from:to]):
+		return refAroundPlaceholders(s, from, to, p, toEnd)
+	}
+
+	return []refEdit{{start: from, end: to, text: p.of(refUnquote(s[from:to]))}}
+}
+
+// refCopyKeepingPlaceholders is out, what the match m of s becomes with a template that may copy what
+// it replaces, with the placeholders in the match kept and placeholders of their own around them.
+func refCopyKeepingPlaceholders(sig *Signature, re *regexp.Regexp, s string, m []int, out string, p placeholders, toEnd bool) string {
+	found := s[m[0]:m[1]]
+	if !refPlaceholder.MatchString(found) {
+		return out
+	}
+
+	kept := refAroundPlaceholders(s, m[0], m[1], p, toEnd)
+	for i := range kept {
+		kept[i].start -= m[0]
+		kept[i].end -= m[0]
+	}
+
+	part := strings.ReplaceAll(refApply(found, kept), "$", "$$")
+
+	return re.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", part, 1))
+}
+
+// refOutsidePlaceholders is s[start:end] moved out of any placeholder of s that either end cuts, and
+// whether one did. What a match replaces then is that alone, around the placeholders in it.
+func refOutsidePlaceholders(s string, start, end int) (int, int, bool) {
+	cut := false
+
+	for _, loc := range refPlaceholder.FindAllStringIndex(s, -1) {
+		if loc[0] < start && start < loc[1] {
+			start, cut = loc[1], true
+		}
+
+		if loc[0] < end && end < loc[1] {
+			end, cut = loc[0], true
+		}
+	}
+
+	return start, end, cut
+}
 
 // refOnlyPlaceholders matches a value of placeholders and spaces alone.
 var refOnlyPlaceholders = regexp.MustCompile(`^\s*(?:<(?:hmac|sha256)@[0-9a-f]{8}>\s*)+$`)
@@ -752,18 +814,21 @@ func (s *Session) refKeyValue(key, value string) string {
 
 // refMaskedValue matches a value masked upstream, and refEnvNameList and refEnvNameListKey a list of
 // names of envs and a key that says its value is one, which refSecretWord says it is not when it
-// names a secret.
+// names a secret; DestinationKeys and SourceKeys are lists whatever they name.
 var (
 	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
 	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
-	refEnvNameListKey = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys|[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES))$`)
-	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk`)
+	refEnvNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
+	refListKeys       = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys)$`)
+	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 
 const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
 
 func refEnvNames(key, value string) bool {
-	return refEnvNameListKey.MatchString(key) && !refSecretWord.MatchString(key) && refEnvNameList.MatchString(strings.TrimSpace(value))
+	listKey := refListKeys.MatchString(key) || refEnvNameListKey.MatchString(key) && !refSecretWord.MatchString(key)
+
+	return listKey && refEnvNameList.MatchString(strings.TrimSpace(value))
 }
 
 func (s *Session) refRedact(str string) string {

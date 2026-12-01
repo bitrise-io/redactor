@@ -1161,6 +1161,37 @@ func Test_New_PutsValuesIntoAConfigBuiltInCode(t *testing.T) {
 	require.ErrorContains(t, err, `no value "digits"`)
 }
 
+// A custom rule never breaks up a placeholder: not by matching part of it, nor with a template that
+// reorders its groups. The regexps with \b take the path that searches each match again.
+func Test_Redact_ACustomRuleKeepsPlaceholdersWhole(t *testing.T) {
+	t.Parallel()
+
+	for _, marker := range []string{"hmac", "sha256"} {
+		placeholder := "<" + marker + "@12345678>"
+
+		for _, re := range []string{"[0-9]{8}", `\b[0-9]{8}`} {
+			s := mustNew(t, &redactor.Config{Signatures: []redactor.Signature{{Name: "Digits", Part: "contents", Regex: re}}}).NewSession()
+
+			require.Equal(t, "value "+placeholder, s.Redact("value "+placeholder), re)
+			require.Regexp(t, `^value `+placeholderShape+` `+placeholder+` `+placeholderShape+`$`,
+				s.Redact("value 87654321 "+placeholder+" 11112222"), re)
+		}
+
+		placeholder = "<" + marker + "@0123abcd>"
+
+		for _, re := range []string{`pw=(\S+) user=(\S+)`, `\bpw=(\S+) user=(\S+)`} {
+			sig := redactor.Signature{Name: "Reordered", Part: "contents", Regex: re, Replace: "user=$2 pw=[REDACTED]"}
+			s := mustNew(t, &redactor.Config{Signatures: []redactor.Signature{sig}}).NewSession()
+
+			got := s.Redact("pw=" + placeholder + "suffix user=alice")
+			require.Contains(t, got, placeholder, re)
+			require.True(t, strings.HasPrefix(got, "user=alice pw="), re)
+			require.NotContains(t, got, "suffix", re)
+			require.Regexp(t, `^user=alice pw=`+placeholderShape+`$`, s.Redact("pw=abc user=alice"), re)
+		}
+	}
+}
+
 func Test_LoadConfigYAML_SkipSetsAreMatchedAtTheStartOfAValue(t *testing.T) {
 	t.Parallel()
 
@@ -3824,8 +3855,14 @@ func Test_RedactKeyValue_TheNameOfARepositoryIsKept(t *testing.T) {
 		assert.NotContains(t, s.RedactKeyValue("NOTIFY_URL", value), repo, value)
 	}
 
-	// What 1.0.0 took of a token that ends in a repository's name is still taken, but for the name.
-	const random = "Qx7vWz2Lm9Kp4Rt8Ys3Nb6HcQx7vWz2L"
+	// What 1.0.0 took of a token that ends in a repository's name is still taken, but for the name, a
+	// prefix that looks random only as a whole too.
+	const (
+		random   = "Qx7vWz2Lm9Kp4Rt8Ys3Nb6HcQx7vWz2L"
+		segments = "qz8x-Kp3/mv7w-Rt2/ly5n-Hc9/bd4j-Wf6/tg1s-Ny0"
+	)
+
+	assert.Equal(t, s.Placeholder(segments)+"/repo.git", s.RedactKeyValue("BUILD_LOG", segments+"/repo.git"))
 
 	for value, want := range map[string]string{
 		"https://h.example.com/" + random + "/repo.git": "https://h.example." + s.Placeholder("com/"+random) + "/repo.git",

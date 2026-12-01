@@ -32,6 +32,8 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 
 	f.Add("db_password: foo horse battery staple", "", "foo", "")
 	f.Add("we say password=hunter2 here", "SCRIPT", "say password=hunter2", "")
+	f.Add("HUNTER_TWO", "KEY_VARS", "", "")
+	f.Add("HUNTER_TWO, OTHER_ONE", "PIN_ENVS", "", "")
 
 	f.Fuzz(func(t *testing.T, line, key, secret1, secret2 string) {
 		session := r.NewSession(WithKey("fuzz"))
@@ -115,8 +117,11 @@ var (
 // blockedUserInfo matches the start of a URL whose user info holds a character that ends it for the
 // URL credentials rule (/ ? # " ' < >, placeholders left out). Another rule may hash that character
 // first (://&key=#&@, ://&key=/&@), and the placeholder it becomes no longer ends the user info, which is redacted
-// again, as in 1.0.0.
-var blockedUserInfo = regexp.MustCompile(`://[^/\s?#"'<>]*[/?#"'<>]\S*@`) //nolint:gochecknoglobals
+// again, as in 1.0.0. Its slashes may be escaped, as the rule's are (:/\/).
+var (
+	blockedUserInfo = regexp.MustCompile(`:(?:\\*/){2}[^/\s?#"'<>]*[/?#"'<>]\S*@`) //nolint:gochecknoglobals
+	urlScheme       = regexp.MustCompile(`:((?:\\*/){2})`)                         //nolint:gochecknoglobals
+)
 
 // redactsOnce fails when the redacted line changes when redacted again, unless it is maskedWithMore or
 // gluedToPlaceholder;
@@ -127,7 +132,7 @@ func redactsOnce(t *testing.T, session *Session, line string) {
 	// The rest of such a line is still checked, with no URL in it to take again. A declared secret
 	// in the user info (a space) is a placeholder there.
 	if blockedUserInfo.MatchString(anyPlaceholder.ReplaceAllString(session.RedactBySecretValues(line), "P")) {
-		line = strings.ReplaceAll(line, "://", ":/ /")
+		line = urlScheme.ReplaceAllString(line, ": $1")
 	}
 
 	if once := session.Redact(line); !maskedWithMore.MatchString(once) && !gluedToPlaceholder(line, once) &&
