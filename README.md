@@ -163,7 +163,8 @@ Other behaviour worth knowing:
   `github`, `gitea` or `forgejo` and that does not start with one of those three: `git.example.com`,
   `gitlab.example.com`, not `github.com.example.io` or `legit.example.com`), after an owner and a
   repository and `/commit/`, `/commits/`, `/tree/`, `/blob/`, `/compare/` or `/releases/tag/`
-  (`https://github.com/acme/app/commit/<sha>`); on any other host it is judged as any token. Nor is
+  (`https://github.com/acme/app/commit/<sha>`), on GitLab after `/-/` too; any other `/-/` path
+  (`/-/hooks/<token>`) is judged whole; on any other host it is judged as any token. Nor is
   the name of a repository right before `.git` after an owner, a word starting with a letter or a
   digit after a slash with a part of a path or a host before it, or after the colon of a host with
   a dot in it or an `@` before it (`github.com/acme/<hash>.git`, `git@github.com:acme/<hash>.git`);

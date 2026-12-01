@@ -3816,6 +3816,31 @@ func Test_RedactKeyValue_AGitObjectInAURLIsKept(t *testing.T) {
 	}
 }
 
+// On a forge, /-/ is skipped only before a git object path; any other /-/ path is taken whole, as
+// 1.0.0 did.
+func Test_RedactKeyValue_AForgeDashOnlyBeforeAGitObject(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	const (
+		sha    = "0123456789abcdef0123456789abcdef01234567"
+		random = "Qx7vWz2Lm9Kp4Rt8Ys3Nb6Hc1Jd5Fg0Ve2Xa7Zq4Pu"
+	)
+
+	for _, host := range []string{"gitlab.com", "gitlab.example.com"} {
+		for _, path := range []string{"/-/commit/" + sha, "/-/tree/" + sha + "/src"} {
+			value := "https://" + host + "/acme/app" + path
+			assert.Equal(t, value, s.RedactKeyValue("BUILD_LOG", value))
+		}
+
+		dot := strings.LastIndexByte(host, '.') + 1
+		value := "https://" + host + "/acme/app/-/hooks/" + random
+		assert.Equal(t, "https://"+host[:dot]+s.Placeholder(host[dot:]+"/acme/app/-/hooks/"+random),
+			s.RedactKeyValue("BUILD_LOG", value))
+	}
+}
+
 // The name of a git repository may look like a hash; it is no secret. Credentials, declared
 // secrets and tokens in the URL are still taken.
 func Test_RedactKeyValue_TheNameOfARepositoryIsKept(t *testing.T) {

@@ -90,10 +90,11 @@ var (
 	// host of a forge, an owner and a repository, groups between them on GitLab, then /commit/<sha>,
 	// /blob/<sha>/README.md or /compare/<sha>...<sha>. After it only an object stays.
 	gitPathBefore = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?` +
-		`(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?(?:commits?|tree|blob|compare|releases/tag)/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
+		`(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*){2,}/(?:-/)?` + gitObjectPath + `/(?:[0-9a-f]{7,64}\.\.\.?)?$`)
 	// forgeURLBefore matches a URL of a forge up to the end of a token in it, where a - between two
-	// slashes is no part of a path to judge (/-/commit/ on GitLab).
+	// slashes before a git object path is no part of a path to judge (/-/commit/ on GitLab).
 	forgeURLBefore = regexp.MustCompile(`^//(?:[^/@\s]*@)?` + urlHost + `(?::[0-9]+)?/\S*$`)
+	gitObjectAfter = regexp.MustCompile(`^` + gitObjectPath + `/`)
 	gitObjectName  = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 )
 
@@ -101,8 +102,12 @@ var (
 // off, to the end of the string.
 var publicBlock = regexp.MustCompile(`(?s)-----BEGIN (?:CERTIFICATE|PUBLIC KEY|RSA PUBLIC KEY|SSH2 PUBLIC KEY).*?(?:-----END [A-Z0-9 ]+-----|\z)`)
 
-// urlHost matches the host of a URL, in a group of its own, for isForgeHost to judge.
-const urlHost = `([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)`
+// urlHost matches the host of a URL, in a group of its own, for isForgeHost to judge, and
+// gitObjectPath the segments of a forge URL that a git object follows.
+const (
+	urlHost       = `([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)`
+	gitObjectPath = `(?:commits?|tree|blob|compare|releases/tag)`
+)
 
 // isForgeHost reports whether host is the host of a forge: a public one (github.com, gitlab.com,
 // bitbucket.org) or a host under one (api.github.com), or one a company runs itself, whose first label is git, gitlab, github, gitea or
@@ -470,9 +475,14 @@ func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 		shape pathShape
 	)
 
-	// Whether a - is no part to judge depends on the URL alone, so it is found once, at the first -.
+	// A - is no part to judge only before a git object path (/-/commit/, not /-/hooks/), in a forge
+	// URL, which is found once, at the first such -.
 	forge := -1
-	forgeDash := func() bool {
+	forgeDash := func(to int) bool {
+		if !gitObjectAfter.MatchString(value[min(to+1, end):end]) {
+			return false
+		}
+
 		if forge < 0 {
 			forge = 0
 			if forgeURLAt(forgeURLBefore, value[max(0, start-gitPathWindow):end]) {
@@ -492,7 +502,7 @@ func pathParts(value string, word, start, end int) ([]span, pathShape, bool) {
 		}
 
 		switch {
-		case to == from, value[from:to] == "-" && forgeDash():
+		case to == from, value[from:to] == "-" && forgeDash(to):
 		case randomAt(value, word, from, to):
 			parts = append(parts, span{start: from, end: to})
 		case pathWord.MatchString(value[from:to]):

@@ -341,6 +341,8 @@ var goldenReviewEnvs = [][2]string{ //nolint:gochecknoglobals
 	{"URL_16", "https://gitlab.example.com/acme/app/-/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
 	{"URL_17", "https://api.github.com/repos/acme/app/commits/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
 	{"URL_18", "https://ci.example.com/redirect?to=https://gitlab.com/acme/app/-/commit/0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"},
+	{"URL_19", "https://gitlab.com/acme/app/-/hooks/Qx7vWz2Lm9Kp4Rt8Ys3Nb6Hc1Jd5Fg0Ve2Xa7Zq4Pu"},
+	{"URL_20", "https://gitlab.example.com/acme/app/-/hooks/Qx7vWz2Lm9Kp4Rt8Ys3Nb6Hc1Jd5Fg0Ve2Xa7Zq4Pu"},
 	{"APP_KEYS", "MY_SUPER_SECRET_PASSWORD"},
 	{"RELEASE_KEYS", "LIVE_KEY_ABCDEF_XYZ"},
 	{"SIGN_KEYS", "OTHER_ENV_NAME,NEXT_ONE"},

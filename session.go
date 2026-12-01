@@ -272,6 +272,7 @@ func maskKeeping(str string, runs []span, p placeholders, kept map[string]bool) 
 					}
 
 					b.WriteString(placeholder)
+
 					cursor = run.start + at[1]
 				}
 			}
