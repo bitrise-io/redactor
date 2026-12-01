@@ -33,6 +33,18 @@ workflows:
                 set -euxo pipefail
                 make test
       - script:
+          title: Fuzz against the reference
+          inputs:
+            - content: |-
+                #!/bin/bash
+                set -euxo pipefail
+                if ! go test -run '^$' -fuzz FuzzRedactMatchesTheReference -fuzztime 3m -fuzzminimizetime 10s .; then
+                  set +x
+                  echo "Failing input (commit it under testdata/fuzz/FuzzRedactMatchesTheReference/ to reproduce):"
+                  git status --porcelain --untracked-files=all testdata/fuzz | awk '{print $2}' | xargs -r -I{} sh -c 'echo "== {}"; cat "{}"'
+                  exit 1
+                fi
+      - script:
           title: Compare benchmarks with the target branch
           inputs:
             - content: |-
