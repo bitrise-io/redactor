@@ -26,9 +26,13 @@ import (
 //
 // The reference checks how signatures are run, not what is decided around them. It calls the
 // production code for these, so a mistake in one of them is in both and no test here finds it:
-// keepsWhole and alreadyRedacted (whether a match or a value is placeholders already), redactRandom
-// (what looks random in an env value), isExemptEnv, isCommandEnv, secretReference, shellVarRef,
-// namesASetting, decodeBase64 and the placeholder itself. Their own tests are in redactor_test.go.
+// keepsWhole and alreadyRedacted (whether a match or a value is placeholders already), randomSpans
+// (what looks random in an env value, with the paths, git objects and repository names it keeps),
+// isPlainEnv, isCommandEnv, secretReference, shellVarRef, namesASetting, decodeBase64 and the
+// placeholder itself. Their own tests are in redactor_test.go, and the golden corpus of 1.0.0
+// (TestRedactsAtLeastWhatVersion1Did) holds randomSpans to what 1.0.0 took. What decides that a
+// mask or a list of env names is exempt, how the text around a placeholder is split and that a URL's
+// placeholder password keeps its host are written here again.
 
 var refBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]{20,}={0,2}`)
 
@@ -106,9 +110,9 @@ func refCompile(expr string) *regexp.Regexp {
 	return re
 }
 
-// refFollows is the signature's Before, read from its text: the 32 bytes before start must end in it.
+// refFollows is the signature's Before, read from its text: the 128 bytes before start must end in it.
 func refFollows(sig *Signature, s string, start int) bool {
-	return sig.Before == "" || refCompile("(?:"+sig.Before+")$").MatchString(s[max(0, start-32):start])
+	return sig.Before == "" || refCompile("(?:"+sig.Before+")$").MatchString(s[max(0, start-128):start])
 }
 
 // refSkips is the signature's Skip and SkipSets, read from their text, one regexp at a time.
@@ -262,10 +266,364 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 			start, end, told = refStandsForAt(sig, re, found)
 		}
 
+		toEnd := strings.Contains(sig.Regex, "${value:toEndOfLine}")
+
+		if from, to, cut := refOutsidePlaceholders(s, m[0]+start, m[0]+end); cut {
+			edits = append(edits, refOutsideEdits(s, from, to, p, toEnd)...)
+
+			continue
+		}
+
+		if !told {
+			out = refCopyKeepingPlaceholders(sig, re, s, m, out, p, toEnd)
+		}
+
+		if keep := refURLKeep(found); keep > 0 && refURLUser.MatchString(s[max(0, m[0]-256):m[0]]) {
+			if !told {
+				end = len(found)
+			}
+
+			edits = append(edits, refURLTail(s, m[0]+keep, m[0]+max(keep, end), p)...)
+
+			continue
+		}
+
+		if told && refPlaceholder.MatchString(found[start:end]) {
+			edits = append(edits, refAroundPlaceholders(s, m[0]+start, m[0]+end, p, toEnd)...)
+
+			continue
+		}
+
 		edits = append(edits, refEdit{start: m[0] + start, end: m[0] + end, text: out[start : len(out)-(len(found)-end)], copies: !told})
 	}
 
 	return edits
+}
+
+var refPlaceholder = regexp.MustCompile(`<(?:hmac|sha256)@[0-9a-f]{8}>`)
+
+// refOutsideEdits are the edits for s[from:to], what a match that cuts a placeholder replaces
+// outside it.
+func refOutsideEdits(s string, from, to int, p placeholders, toEnd bool) []refEdit {
+	switch {
+	case from >= to:
+		return nil
+	case refPlaceholder.MatchString(s[from:to]):
+		return refAroundPlaceholders(s, from, to, p, toEnd)
+	}
+
+	return []refEdit{{start: from, end: to, text: p.of(refUnquote(s[from:to]))}}
+}
+
+// refCopyKeepingPlaceholders is out, what the match m of s becomes with a template that may copy what
+// it replaces, with the placeholders in the match kept and placeholders of their own around them.
+func refCopyKeepingPlaceholders(sig *Signature, re *regexp.Regexp, s string, m []int, out string, p placeholders, toEnd bool) string {
+	found := s[m[0]:m[1]]
+	if !refPlaceholder.MatchString(found) {
+		return out
+	}
+
+	kept := refAroundPlaceholders(s, m[0], m[1], p, toEnd)
+	for i := range kept {
+		kept[i].start -= m[0]
+		kept[i].end -= m[0]
+	}
+
+	part := strings.ReplaceAll(refApply(found, kept), "$", "$$")
+
+	return re.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", part, 1))
+}
+
+// refOutsidePlaceholders is s[start:end] moved out of any placeholder of s that either end cuts, and
+// whether one did. What a match replaces then is that alone, around the placeholders in it.
+func refOutsidePlaceholders(s string, start, end int) (int, int, bool) {
+	cut := false
+
+	for _, loc := range refPlaceholder.FindAllStringIndex(s, -1) {
+		if loc[0] < start && start < loc[1] {
+			start, cut = loc[1], true
+		}
+
+		if loc[0] < end && end < loc[1] {
+			end, cut = loc[0], true
+		}
+	}
+
+	return start, end, cut
+}
+
+// refOnlyPlaceholders matches a value of placeholders and spaces alone.
+var refOnlyPlaceholders = regexp.MustCompile(`^\s*(?:<(?:hmac|sha256)@[0-9a-f]{8}>\s*)+$`)
+
+// refURLPassword matches the start of a match that is the end of a URL's user name, a placeholder for
+// its password and the host and port after it, before a slash, refURLPathPart a part of the path
+// after it, a placeholder or a run of URL characters, and refURLUser the start of the user name
+// before the match.
+var (
+	refURLPassword = regexp.MustCompile(`^[-A-Za-z0-9._~%+]*:<(?:hmac|sha256)@[0-9a-f]{8}>@[-A-Za-z0-9]+(?:\.[-A-Za-z0-9]+)+(?::\d{1,5})?/`)
+	refURLPathPart = regexp.MustCompile(`^/(?:<(?:hmac|sha256)@[0-9a-f]{8}>|([-A-Za-z0-9._~]+))`)
+	refURLUser     = regexp.MustCompile(`//[-A-Za-z0-9._~%+]*$`)
+	refDigits      = regexp.MustCompile(`[0-9]+`)
+	refWord        = regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_~][A-Za-z0-9]+)*$`)
+)
+
+// refURLKeep is how much of found stays when it starts with a URL's placeholder password: the user
+// name's end, the password, the host and port, and up to two parts of the path, each a placeholder or
+// a word shorter than 32 with fewer than three runs of digits and letters and digits between its
+// dots, hyphens, underscores and tildes; 0 when no
+// part of the path stays.
+func refURLKeep(found string) int {
+	keep := len(refURLPassword.FindString(found))
+	if keep == 0 {
+		return 0
+	}
+
+	keep--
+	host := keep
+
+	for range 2 {
+		m := refURLPathPart.FindStringSubmatchIndex(found[keep:])
+		if m == nil {
+			break
+		}
+
+		if m[2] >= 0 && !refPlainWord(found[keep+m[2]:keep+m[3]]) {
+			break
+		}
+
+		keep += m[1]
+	}
+
+	if keep == host {
+		return 0
+	}
+
+	return keep
+}
+
+func refPlainWord(word string) bool {
+	if len(word) >= 32 || len(refDigits.FindAllString(word, -1)) >= 3 {
+		return false
+	}
+
+	for piece := range strings.SplitSeq(word, ".") {
+		if !refWord.MatchString(piece) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// refURLTail are the edits for what a rule takes after a URL's placeholder password with its host and
+// path, the tail s[start:end]: placeholders around the placeholders in it, or one for all of it.
+func refURLTail(s string, start, end int, p placeholders) []refEdit {
+	switch tail := s[start:end]; {
+	case tail == "":
+		return nil
+	case refPlaceholder.MatchString(tail):
+		return refAroundPlaceholders(s, start, end, p, false)
+	}
+
+	return []refEdit{{start: start, end: end, text: p.of(s[start:end])}}
+}
+
+// refLeadingDelimiters and refTrailingDelimiters match what is left out of a stretch next to a
+// placeholder at its start and at its end: spaces, quotes (escaped ones too), brackets, and a comma or
+// a semicolon right after a closing quote or bracket. refSeparatorsOnly matches a stretch between two
+// placeholders that is kept whole: list and map punctuation, escaped line breaks and delimiters.
+var (
+	refLeadingDelimiters  = regexp.MustCompile("^(?:\\\\*[\"'`][,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])*")
+	refTrailingDelimiters = regexp.MustCompile("(?:\\\\*[\"'`][,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])*$")
+	refSeparatorsOnly     = regexp.MustCompile("^(?:\\\\[nrt]|[,;:=&#\\\\ \\t\\r\\n\\v\\f\"'`()\\[\\]{}])*$")
+)
+
+// refLeadingQuote matches one delimiter of those refLeadingDelimiters matches, the quote of a quote
+// in a group.
+var refLeadingQuote = regexp.MustCompile("\\\\*([\"'`])[,;]?|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{]")
+
+// refTrailingDelimiter matches one delimiter at the end of a stretch, as refTrailingDelimiters
+// matches them all.
+var refTrailingDelimiter = regexp.MustCompile("(?:\\\\*([\"'`])([,;]?)|[)\\]}][,;]?|[ \\t\\r\\n\\v\\f(\\[{])$")
+
+// refTrimTrailing is core without the delimiters at its end, but for a quote that closes one opened
+// in what is left, which stays, as does what is before a comma or a semicolon after it.
+func refTrimTrailing(core string) string {
+	for {
+		m := refTrailingDelimiter.FindStringSubmatchIndex(core)
+		if m == nil || m[0] == m[1] {
+			return core
+		}
+
+		if m[2] >= 0 {
+			quote := core[m[2]:m[3]]
+			if kept := core[:m[3]]; strings.Count(kept, quote)%2 == 0 {
+				return kept
+			}
+		}
+
+		core = core[:m[0]]
+	}
+}
+
+// refStretch is a stretch of a part between placeholders: its core, from and to, without the
+// delimiters at its ends, where the last quote left out at its start begins (its backslashes too, -1
+// for none) and that quote, and whether the core gets a placeholder.
+type refStretch struct {
+	from, to int
+	opener   int
+	quote    string
+	edit     bool
+}
+
+// refStretches are the stretches of part around its placeholders.
+func refStretches(part string) []refStretch {
+	var stretches []refStretch
+
+	add := func(from, to int, between bool) {
+		text := part[from:to]
+		lead := len(refLeadingDelimiters.FindString(text))
+		core := refTrimTrailing(text[lead:])
+
+		st := refStretch{from: from + lead, to: from + lead + len(core), opener: -1}
+		for _, u := range slices.Backward(refLeadingQuote.FindAllStringSubmatchIndex(text[:lead], -1)) {
+			if u[2] >= 0 {
+				// One after another quote is not taken.
+				if !strings.ContainsAny(text[:u[0]], "\"'`") {
+					st.opener, st.quote = from+u[0], text[u[2]:u[3]]
+				}
+
+				break
+			}
+		}
+
+		st.edit = core != "" && (!between || !refSeparatorsOnly.MatchString(core))
+		stretches = append(stretches, st)
+	}
+
+	last := 0
+	for i, loc := range refPlaceholder.FindAllStringIndex(part, -1) {
+		add(last, loc[0], i > 0)
+		last = loc[1]
+	}
+
+	add(last, len(part), false)
+
+	return stretches
+}
+
+// refTakeOpeners takes the last quote left out at the start of a stretch with it when, left in
+// clear, it would pair with another quote than the one that closes it: that one is in an edit, or is
+// a quote taken already, and another like it follows in part or in rest, the line after part, or
+// none does and the value does not run to the end of the line (toEnd); or there is none in part,
+// one is in rest and the stretch has an edit. Stretches are looked at from the last.
+func refTakeOpeners(part, rest string, stretches []refStretch, toEnd bool) {
+	taken := map[int]bool{}
+	covered := func(i int) bool { return taken[i] || refInEdit(stretches, i) }
+
+	for i := len(stretches) - 1; i >= 0; i-- {
+		st := &stretches[i]
+		if st.opener < 0 {
+			continue
+		}
+
+		q := st.quote
+		again := strings.Contains(rest, q) && st.edit
+
+		if c := strings.Index(part[st.from:], q); c >= 0 {
+			c += st.from
+
+			from := c + 1
+			if end := refEditEnd(stretches, c); end >= 0 {
+				from = end
+			}
+
+			later := strings.Index(part[from:]+rest, q)
+
+			again = covered(c) && refPairsAgain(later, from, refEditEnd(stretches, c), toEnd)
+		}
+
+		if !again {
+			continue
+		}
+
+		taken[st.opener+strings.Index(part[st.opener:], q)] = true
+
+		if !st.edit {
+			st.to, st.edit = st.from, true
+		}
+
+		st.from = st.opener
+	}
+}
+
+// refPairsAgain reports whether the opener pairs with another quote than its closing one: the next
+// one, later past from (-1 for none), is not glued to the edit that ends at editEnd, or there is none
+// and the value does not run to the end of the line.
+func refPairsAgain(later, from, editEnd int, toEnd bool) bool {
+	if later < 0 {
+		return !toEnd
+	}
+
+	return from+later != editEnd
+}
+
+// refEditEnd returns where the core that holds the byte at i and gets a placeholder ends, or -1.
+func refEditEnd(stretches []refStretch, i int) int {
+	for _, st := range stretches {
+		if st.edit && st.from <= i && i < st.to {
+			return st.to
+		}
+	}
+
+	return -1
+}
+
+// refInEdit reports whether the byte at i is in the core of a stretch that gets a placeholder.
+func refInEdit(stretches []refStretch, i int) bool {
+	for _, st := range stretches {
+		if st.edit && st.from <= i && i < st.to {
+			return true
+		}
+	}
+
+	return false
+}
+
+// refAroundPlaceholders are the edits that put placeholders in place of what is around the placeholders
+// of s[start:end]: each stretch between two of them, or before the first or after the last, without
+// delimiters at its ends, when anything is left and it is not separators alone between two
+// placeholders, with the quotes refTakeOpeners takes; toEnd is set for a value that runs to the end of
+// the line.
+func refAroundPlaceholders(s string, start, end int, p placeholders, toEnd bool) []refEdit {
+	part := s[start:end]
+
+	rest := s[end:]
+	if i := strings.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[:i]
+	}
+
+	stretches := refStretches(part)
+	refTakeOpeners(part, rest, stretches, toEnd)
+
+	var edits []refEdit
+
+	for _, st := range stretches {
+		if st.edit {
+			edits = append(edits, refEdit{start: start + st.from, end: start + st.to, text: p.of(part[st.from:st.to])})
+		}
+	}
+
+	return edits
+}
+
+// refWholeValue is what a name rule puts in place of a value.
+func refWholeValue(value string, p placeholders) string {
+	if refPlaceholder.MatchString(value) {
+		return refApply(value, refAroundPlaceholders(value, 0, len(value), p, true))
+	}
+
+	return p.of(refUnquote(value))
 }
 
 // refReplaceOne is what a match becomes, or the match itself when it is to be left alone. Whether
@@ -427,14 +785,14 @@ func (s *Session) refKeyValue(key, value string) string {
 	key = strings.TrimSpace(key)
 	runs := refJoin(refSecretRuns(secrets, value))
 	masked := refMask(value, runs, s.placeholders)
-	exempt := isExemptEnv(key, masked)
+	exempt := isPlainEnv(key, masked) || refMaskedValue.MatchString(strings.TrimSpace(masked)) || refEnvNames(key, masked)
 
 	switch {
 	case alreadyRedacted.MatchString(value), secretReference.MatchString(value) && secretReference.MatchString(masked):
 		return masked
 	case !exempt && s.r.refBySignatures(key, "", "<named>", s.placeholders) == "<named>":
-		return s.r.refBySignatures(key, value, s.placeholders.of(refUnquote(value)), s.placeholders)
-	case alreadyRedacted.MatchString(masked):
+		return s.r.refBySignatures(key, value, refWholeValue(value, s.placeholders), s.placeholders)
+	case len(runs) > 0 && refOnlyPlaceholders.MatchString(masked):
 		return masked
 	case exempt:
 		return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, nil))
@@ -452,6 +810,25 @@ func (s *Session) refKeyValue(key, value string) string {
 	}
 
 	return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, random))
+}
+
+// refMaskedValue matches a value masked upstream, and refEnvNameList and refEnvNameListKey a list of
+// names of envs and a key that says its value is one, which refSecretWord says it is not when it
+// names a secret; DestinationKeys and SourceKeys are lists whatever they name.
+var (
+	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
+	refEnvNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
+	refListKeys       = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys)$`)
+	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
+)
+
+const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
+
+func refEnvNames(key, value string) bool {
+	listKey := refListKeys.MatchString(key) || refEnvNameListKey.MatchString(key) && !refSecretWord.MatchString(key)
+
+	return listKey && refEnvNameList.MatchString(strings.TrimSpace(value))
 }
 
 func (s *Session) refRedact(str string) string {
@@ -504,8 +881,9 @@ func (s *Session) refTracked(str string, runs []span, steps []func(string) []ref
 		var passes [][]refEdit
 
 		size := len(str)
+		kept := refPlaceholder.FindAllString(str, -1)
 		str = run(str, &passes)
-		str = refMask(str, refFollow(size, runs, passes), s.placeholders)
+		str = refMaskKeeping(str, refFollow(size, runs, passes), s.placeholders, kept)
 	}
 
 	return run(str, nil)
@@ -611,6 +989,34 @@ func refMask(str string, regions []span, p placeholders) string {
 	return refApply(str, edits)
 }
 
+// refMaskKeeping is refMask that leaves each placeholder that is one of kept whole, and masks each
+// stretch of a region between those on its own.
+func refMaskKeeping(str string, regions []span, p placeholders, kept []string) string {
+	var edits []refEdit
+
+	for _, r := range refJoin(regions) {
+		from := r.start
+
+		for _, loc := range refPlaceholder.FindAllStringIndex(str[r.start:r.end], -1) {
+			if !slices.Contains(kept, str[r.start+loc[0]:r.start+loc[1]]) {
+				continue
+			}
+
+			if from < r.start+loc[0] {
+				edits = append(edits, refEdit{start: from, end: r.start + loc[0], text: p.of(str[from : r.start+loc[0]])})
+			}
+
+			from = r.start + loc[1]
+		}
+
+		if from < r.end || from == r.start {
+			edits = append(edits, refEdit{start: from, end: r.end, text: p.of(str[from:r.end])})
+		}
+	}
+
+	return refApply(str, edits)
+}
+
 // mustNew is New for a config the test expects to be valid.
 func mustNew(tb testing.TB, cfg *Config) *Redactor {
 	tb.Helper()
@@ -652,7 +1058,7 @@ var signatureExamples = map[string][]string{ //nolint:gochecknoglobals
 	"Labelled password":                      {"password=abc", "x.secret: abc", `"client_secret":"abc"`},
 	"SonarQube token":                        {"sonar.login=" + rep("0123456789", 4), "SONAR_TOKEN: " + rep("ab12", 10)},
 	"Tailscale key":                          {"tskey-auth-kAbC12CNTRL-" + rep("aB3dE6gH", 4), "tskey-api-kAbC12CNTRL-" + rep("aB3dE6gH", 4)},
-	"LaunchDarkly key":                       {"sdk-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "api-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "mob-1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"},
+	"LaunchDarkly key":                       {"sdk-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "api-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d", "mob-" + "1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d"},
 	"Stripe webhook secret":                  {"whsec_" + rep("aB3dE6gH", 4)},
 	"Grafana token":                          {"glsa_" + rep("aB3dE6gH", 4) + "_1a2b3c4d", "glc_" + rep("aB3dE6gH", 6)},
 	"New Relic key":                          {"NRAK-" + rep("AB3DE6GH", 3) + "ABC", "NRII-" + rep("aB3dE6gH", 4)},
@@ -680,7 +1086,9 @@ var signatureExamples = map[string][]string{ //nolint:gochecknoglobals
 	"Sentry auth token":                      {"sntrys_" + rep("a1B2c3D4", 6), "sntryu_" + rep("a1b2c3d4", 8)},
 	"Config set command":                     {"aws configure set aws_secret_access_key abc", "npm config set //registry.npmjs.org/:_authToken abc"},
 	"JWT":                                    {"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc-def_123"},
-	"GitHub token":                           {"ghp_" + rep("a1B2", 9), "github_pat_" + rep("a1B2_", 10)},
+	"GitHub token":                           {"ghp_" + rep("a1B2", 9), "GITHUB_TOKEN=ghs_" + rep("a1B2", 9), "oauth2:gho_" + rep("a1B2", 9) + "@github.com"},
+	"GitHub fine-grained token":              {"github_pat_" + rep("a1B2_", 10), "GH=github_pat_" + rep("a1B2", 6) + "_" + rep("c3D4", 15)},
+	"Bitrise personal access token":          {"bitpat_" + rep("a1B2_c3-", 4), "BITRISE_PAT:bitpat_" + rep("Zx9", 10)},
 	"GitLab token":                           {"glpat-" + rep("a1B2", 5)},
 	"npm token":                              {"npm_" + rep("a1B2", 9), "npm_" + rep("a1B2", 12)},
 	"OpenAI or Anthropic API key":            {"sk-proj-" + rep("a1B2", 6), "sk-ant-api03-" + rep("a1B2_", 5)},
@@ -694,7 +1102,7 @@ var signatureExamples = map[string][]string{ //nolint:gochecknoglobals
 		"Endpoint=sb://acme.servicebus.windows.net/;SharedAccessSignature=sr-acme-x7Kq2Lm9",
 	},
 	"Google OAuth refresh token":      {"1//0" + rep("aB1c-", 12), "got 1//0" + rep("aB1c-", 12) + " back"},
-	"Hugging Face token":              {"hf_" + rep("a1B2", 9)},
+	"Hugging Face token":              {"hf_" + rep("a1B2", 8) + "c3", "HUB=hf_" + rep("Zq7", 11) + "x"},
 	"Shopify token":                   {"shpat_" + rep("0aB1", 8)},
 	"Google OAuth client secret":      {"GOCSPX-" + rep("a1B2", 7)},
 	"PyPI token":                      {"pypi-AgE" + rep("a1B2-", 12)},
@@ -1312,6 +1720,9 @@ func TestRejectedMatchesAndPlaceholdersCostLinearTime(t *testing.T) { //nolint:p
 		"one long option":  func(n int) string { return "x" + rep("-", n) + "token v" },
 		"one long key":     func(n int) string { return "x-" + rep("a", n) + "-key v" },
 		"labels, no value": func(n int) string { return rep("api_key=,key=[", n/14) },
+		// Quotes left out around placeholders, each looked at against the rest of the line.
+		"quoted placeholders": repeated(`token="<hmac@0123abcd>x"y `),
+		"quote openers":       func(n int) string { return "password: " + rep(`"a"b<hmac@0123abcd>`, n/20) + `"` },
 	} {
 		requireLinear(t, name, 1<<11, build, func(line string) { require.NotEmpty(t, session.Redact(line), name) })
 	}
@@ -1380,6 +1791,24 @@ func TestADeclaredSecretATemplateCopiesIsMasked(t *testing.T) {
 
 	require.NotContains(t, declared.RedactKeyValue("SOME_VALUE", "abcdef"), "abc")
 	require.Equal(t, declared.refKeyValue("SOME_VALUE", "abcdef"), declared.RedactKeyValue("SOME_VALUE", "abcdef"))
+}
+
+// A placeholder that was in the line stays whole when a template copies a declared secret next to it.
+func TestACopiedDeclaredSecretKeepsAPlaceholderWhole(t *testing.T) {
+	t.Parallel()
+
+	for _, re := range []string{`pw=(\S+) user=(\S+)`, `\bpw=(\S+) user=(\S+)`} {
+		sig := Signature{Name: "Reordered", Part: PartContents, Regex: re, Replace: "user=$2 pw=[REDACTED]"}
+		s := mustNew(t, &Config{Signatures: []Signature{sig}}).NewSession(WithKey("k"))
+		s.AddSecrets("alice")
+
+		line := "pw=<hmac@0123abcd>suffix user=alice"
+		got := s.Redact(line)
+
+		require.Contains(t, got, "<hmac@0123abcd>", re)
+		require.NotContains(t, got, "alice", re)
+		require.Equal(t, s.refRedact(line), got, re)
+	}
 }
 
 func TestTheReferenceExpandsValuesAsTheConfigDoes(t *testing.T) {

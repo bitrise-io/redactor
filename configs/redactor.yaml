@@ -105,8 +105,12 @@ values:
   # What follows `:` or `=` after a password or a secret: a quoted string, or anything else to the end
   # of the line. `password: my pass phrase`. A placeholder, which may stand for a quoted string that
   # was here, is taken alone, as a mask is, unless something is glued to it or what follows it has a
-  # digit or a double quote in it.
-  toEndOfLine: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|<(?:hmac|sha256)@[0-9a-f]{8}>(?:[ \t]+.*[0-9"]|[^\s,;&)\]}"''\\]).*|<(?:hmac|sha256)@[0-9a-f]{8}>|[^\s"''\\].*'
+  # digit or a double quote in it. A value may begin with a backslash and spaces, a space a shell
+  # escapes (`password: \ 0`), but not with another escape, which may be JSON's (`password:\n"`),
+  # unless a placeholder follows it in the same word, before a space, a quote, `,`, `;` or `&`
+  # (`password: \tb<hmac@…> cd`): what a rule redacts of that word is glued to the placeholder, and
+  # taken to the end of the line the next time.
+  toEndOfLine: '\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|<(?:hmac|sha256)@[0-9a-f]{8}>(?:[ \t]+.*[0-9"]|[^\s,;&)\]}"''\\]).*|<(?:hmac|sha256)@[0-9a-f]{8}>|(?:[^\s"''\\]|\\[ \t]+\S|\\[^\s"''\\][^\s,;&"'']*<(?:hmac|sha256)@[0-9a-f]{8}>).*'
   # A value after `:` or `=`: a mask with something glued to it, a list, a map, a quoted string, or an
   # unquoted run up to a space, `,`, `;` or `&`. `token=abc123&user=ci` takes `abc123`.
   bounded: '\[REDACTED\][^\s\"'',;&)\]}]+|\[[^\]\n]*\]?|\{[^}\n]*\}?|\$?\\"(?:[^"\\\n]|\\[^"\n])*\\"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*|\$?\\*"(?:\\.|[^"\\\n])*(?:"(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|\$?\\*''[^''\n]*(?:''(?:\\.|"(?:\\.|[^"\\\n])*"|''[^''\n]*''|[^\s"''\\,;&)\]}])*)?|(?:[^\s"'',;&]|"(?:(?:\\.|[^"\\\n,}\])])(?:\\.|[^"\\\n])*)?"|''(?:[^''\n,}\])][^''\n]*)?''|["''][^\s"'',;&}\])])+'
@@ -286,23 +290,39 @@ signatures:
     # without a scheme would take the first word of the next line. A scheme with several parameters
     # (a signature, a nonce, a key id) takes the rest of its line. It runs after the inline rules: a header without a scheme would
     # otherwise take a label that follows it for its credential, and that label's value would be kept.
-    # A credential that is masked already or only a reference to a shell variable is left, and so is
-    # the task of a Gradle module named authorization.
+    # A credential that is masked already or only a reference to a shell variable is left, and so are
+    # the task of a Gradle module named authorization and an absolute path to a file, under directories
+    # named by words, whose name ends in a dot and letters (grep authorization= ~/.netrc /root/.bazelrc).
     regex: '(?i)(Authorization)((?:\\*["''])?[ \t]*(?:=>|[:=])[ \t\["''\\]*)(?:(?:aws4-hmac-sha256|oauth|digest|hawk)(?:\\?\s)+[^\n]+|(?:(?:bearer|basic|token|negotiate|ntlm)(?:\\?\s)+(?:\\*["''])?|[a-z][a-z0-9_-]*(?:\\?[ \t])+(?:\\*["''])?)?[^\s"'',]+)'
     name: 'Authorization header'
     replace: '$1$2[REDACTED]'
-    skip: '^(?i:authorization)(?:[^A-Za-z0-9]*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?["'']?(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["'']?$|:(?:[a-z][A-Za-z_-]*:)*(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)(?:\s+[A-Z-]+)?$)'
+    skip: '^(?i:authorization)(?:[^A-Za-z0-9/~.]*(?:~|(?:\.{1,2})?/\.?[A-Za-z][a-z]*(?:[-_.][A-Za-z0-9]+)*)/(?:\.?[A-Za-z][a-z]*(?:[-_.][A-Za-z0-9]+)*/)*(?:[A-Za-z][A-Za-z0-9_-]*)?\.[A-Za-z]{1,10}$|[^A-Za-z0-9]*(?:[A-Za-z][A-Za-z0-9_-]*\s+)?["'']?(?:\[REDACTED\]|\*{3,}|<[A-Za-z_ -]+>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?)["'']?$|:(?:[a-z][A-Za-z_-]*:)*(?:(?:pre|compile|process|generate|merge|package|bundle|assemble|lint|test|check|write|parse|map|javaPreCompile|ksp|kapt|extract|copy|create|sync|verify|validate|transform|dex|strip|data|export|report|connected|install|publish|detekt|ktlint|spotless|configure|desugar|optimize|minify|collect|prepare|sign|analyze)[A-Z][A-Za-z]*|lint|test|check|build|assemble|clean|jar|classes|detekt|dependencies|tasks)(?:\s+[A-Z-]+)?$)'
 
 # Token shapes of widely used providers.
+# A token with a prefix of its own is taken wherever it stands, but inside a compilation cache key
+# that Xcode prints, a digit, `~` (or `\~`) and base64url characters, where the prefix stands by chance
+# glued to a letter or a digit: `0~Xy7hf_…`. Anything else before the letters and digits glued to the
+# prefix, an escape (`\n`, `\u003c`, `\x1b[0K`, `%2F`, `=3D`) or the start of the line, gets it taken.
   - part: 'contents'
-    regex: '(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{36,})'
+    regex: '(gh[pousr]_)[A-Za-z0-9]{36,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
     name: 'GitHub token'
   - part: 'contents'
-    regex: 'gl(?:pat|dt|rt|cbt|ptt|ft|soat|agent)-[A-Za-z0-9_.-]{20,}'
+    regex: '(github_pat_)[A-Za-z0-9_]{36,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
+    name: 'GitHub fine-grained token'
+  - part: 'contents'
+    regex: '(gl(?:pat|dt|rt|cbt|ptt|ft|soat|agent)-)[A-Za-z0-9_.-]{20,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
     name: 'GitLab token'
   - part: 'contents'
-    regex: 'npm_[A-Za-z0-9]{36,}'
+    regex: '(npm_)[A-Za-z0-9]{36,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
     name: 'npm token'
+  - part: 'contents'
+    regex: '(bitpat_)[A-Za-z0-9_-]{20,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
+    name: 'Bitrise personal access token'
   - part: 'contents'
     regex: 'pypi-AgE[A-Za-z0-9_-]{50,}'
     name: 'PyPI token'
@@ -313,7 +333,8 @@ signatures:
     regex: 'dckr_pat_[A-Za-z0-9_-]{20,}'
     name: 'Docker Hub token'
   - part: 'contents'
-    regex: 'hf_[A-Za-z0-9]{30,}'
+    regex: '(hf_)[A-Za-z0-9]{30,}'
+    before: '(?:^|[^A-Za-z0-9]|(?:^|[^A-Za-z0-9_~-]|(?:^|[^0-9\\])~|(?:^|[^0-9])\\~)[A-Za-z0-9_-]*[A-Za-z0-9])'
     name: 'Hugging Face token'
   - part: 'contents'
     regex: 'shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32}'
