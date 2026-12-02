@@ -68,7 +68,7 @@ Three redaction methods, one per shape of input. Loop them over maps and slices 
 
 | You have… | Use | What it does |
 | --- | --- | --- |
-| An **env key + value** | `RedactKeyValue(key, value)` | Declared secrets, then a `name` signature on the key (replaces the whole value), or else every `contents` signature on the value, base64, and what still looks random. Envs that hold a command (`SUDO_COMMAND`, `content`, `*_COMMAND`, `*_CMD`, `*_SCRIPT`) are redacted as a line instead, unless the key also has a secret-like name. |
+| An **env key + value** | `RedactKeyValue(key, value)` | Declared secrets, then a `name` signature on the key (replaces the whole value), or else every `contents` signature on the value, base64, and what still looks random. Envs that hold a command (`SUDO_COMMAND`, `content`, `*_COMMAND`, `*_CMD`, `*_SCRIPT`) are redacted as a line instead, unless the key also has a secret-like name. Envs of free text (commit messages, release notes) lose only declared secrets and what a `precise` signature finds. |
 | A **free-form string** (log or command line) | `Redact(s)` | Every matching `contents` and `freeform` signature, plus base64, so several secrets on one line are each redacted. Not env-keyed. |
 | A **string signatures would mangle** | `RedactBySecretValues(s)` | Masks only the declared secret values; never touches anything else. |
 | A **known secret value** | `Placeholder(secret)` | The placeholder the session's methods replace that value with. |
@@ -140,22 +140,38 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
   that names a setting is no secret (`token_type`, `TOKEN_URL`, `AUTH_TYPE`, `PASSWORD_FILE`).
 - **Source code** that compilers quote (`token: token)`, `func login(password: String)`) and Gradle
   task names. The price: an unquoted, letters-only value shaped like an identifier (`token: fooBar`).
+- **A word of a Gradle task path or a Bazel label** (`:feature:secret:test`, `//feature/password:lib`,
+  `@repo//auth/token:lib`) is no label for a password, a secret, a token or a credential; a label
+  after the task or the target still is (`:app:test --password=…`).
 - **Values already masked** (`[REDACTED]`, `****`, `<unset>`) and empty entries of an env dump
   (`DEPLOY_TOKEN: BUILD_STATUS:0 CI:true`).
-- **Shell variable references** (`--token "$TOKEN"`, `Bearer $TOKEN`, `$(cat token.txt)`). In single
-  quotes it is a literal and is redacted (`--password '$ecret123'`).
+- **References to an env** whose name is upper-case words joined by underscores (`--token
+  "$DEPLOY_TOKEN"`, `Bearer ${NPM_AUTH_TOKEN}`), also as a URL's password
+  (`https://x-access-token:${GITHUB_TOKEN}@github.com/`), and command substitutions
+  (`$(cat token.txt)`). A password may start with a `$`: one that names no such env (`$Hunter2`,
+  `${pass}`, `$ABC`) is redacted, and so is a reference in single quotes, a literal to the shell
+  (`--password '$ecret123'`).
 - **Hashes, ids and paths in env values**: a UUID, an absolute path of plain words, a git object a
-  forge URL names (`https://github.com/acme/app/commit/<sha>`), a repository name before `.git`, and
-  the words of a path or URL around a random part (only that part is replaced).
+  forge URL names (`https://github.com/acme/app/commit/<sha>`), a repository name before `.git`, the
+  path inside a framework after its name (`Acme.xcframework/ios-arm64_x86_64-simulator/Acme`, as
+  `BITRISE_GIT_CHANGED_FILES` has it), and the words of a path or URL around a random part (only
+  that part is replaced).
 - **A path to a file after `Authorization`** (`~/.netrc`), and **a provider token prefix inside an
   Xcode compilation cache key**.
 - **A reference to a secret kept elsewhere**: an env value that is a whole AWS ARN or
   `sm://<project>/<secret>` loses only a declared secret.
 - **Exempt envs** (`isExemptEnv`): no key rules and no random look; declared secrets, `contents`
   signatures and base64 still apply. Switches (`true`, `off`), numbers of up to four digits (a
-  four-digit PIN too), values masked upstream, lists of env names (`DestinationKeys=OTHER_ENV`),
-  commit messages and release notes (`BITRISE_GIT_MESSAGE`, `RELEASE_NOTES`), a few keys that only
-  look secret (`SSH_AUTH_SOCK`, `PWD`), and keys ending like `cache_key`, `public_key`, `restore_keys`.
+  four-digit PIN too), values masked upstream, lists of env names (`DestinationKeys=OTHER_ENV`, and
+  under a key ending in `ENV_KEYS` or `DOTENV_KEYS` two names or more, with or without an underscore:
+  `EXPO_UNSAFE_DOTENV_KEYS=PORT,API_URL`), the checksum a cache step sets
+  (`BITRISE_CACHE_HIT__<cache key>`), a few keys that only look secret (`SSH_AUTH_SOCK`, `PWD`), and
+  keys ending like `cache_key`, `public_key`, `restore_keys`.
+- **Envs of free text** (`isFreeTextEnv`): commit messages and release notes (`BITRISE_GIT_MESSAGE`,
+  `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`), `ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, the
+  secret filtering settings and keys ending in `cache_key` or `version_key`. A label in them is a word
+  of a sentence (`set the Authorization: Bearer <token>`), so only declared secrets and the `precise`
+  signatures (provider tokens, JWTs, key blocks, URL credentials), also in base64, apply.
 
 ### Placeholders already in the input
 
@@ -208,7 +224,10 @@ fixes, each an entry of `keptByDesign` or `goldenExceptions`:
 - values masked upstream, and lists of env names under a key that says so;
 - absolute paths: the rest after a dot directory, a file name up to its extension;
 - git objects and repository names in forge URLs, and before `.git`;
-- a path to a file after `Authorization`, and a token prefix inside an Xcode compilation cache key.
+- a path to a file after `Authorization`, and a token prefix inside an Xcode compilation cache key;
+- 1.0.2: the value of a cache hit env, lists of env names under `ENV_KEYS` and `DOTENV_KEYS`, a word
+  after a label in an env of free text, a Gradle task path or a Bazel label after a label in it, the
+  path inside a framework, and a reference to an env as a URL's password.
 
 ### Known gaps
 
@@ -223,6 +242,10 @@ fixes, each an entry of `keptByDesign` or `goldenExceptions`:
   option that takes no value (`--token --pin=hunter2`) is kept; one with `,`, `;` or `&` in it loses
   only its start.
 - A label with a suffix that names no environment, region or version (`API_KEY_LIVE=…`) in a log line.
+- In an env of free text, a secret after a label (`token: abc123`, `docker login -p hunter2`) and
+  one with a shape no `precise` signature has. Declare it.
+- A password or a secret label in a Gradle task path after a module that starts with `:`
+  (`:app:password=hunter2`) or in a Bazel label (`//pkg/secret=hunter2`).
 - A webhook URL in a log line or under a key that says nothing, unless a signature knows its shape
   (Slack's and Microsoft Teams' do).
 - A `-u`, `--user` or `--proxy-user` in the middle of a curl command: only the first and the last are
@@ -306,6 +329,8 @@ A signature may also have:
 - `before`: a regexp the text right in front of a match has to end in (`key=` is a label only after
   `api`, `signing`, …). After a rejected match the search goes on where its label (the first group)
   ends, so a label in its value is still found. Its `regex` may not begin with `^`, `\b` or `\B`.
+- `precise`: true for a `contents` rule that knows a secret by a shape of its own (a provider's
+  prefix, a JWT, a key block) and not by a label: only these apply to envs of free text.
 - `skip`, `skipSets`: regexps for values to leave alone though the rule matches (`true`, a small
   number, another option). `skipSets` at the top of the config names shared lists, each entry matched
   at the start of a value. The bundled entries all end in `$`: an entry that says only how a value

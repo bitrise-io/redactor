@@ -205,9 +205,22 @@ func matchesNothing(re *regexp.Regexp) bool {
 	return false
 }
 
-func (sig *Signature) compile(skipSets map[string][]string, values map[string]string) error {
+// checkPart fails on an unknown part, and on a precise rule that is not a contents one.
+func (sig *Signature) checkPart() error {
 	if sig.Part != PartContents && sig.Part != PartName && sig.Part != PartFreeform {
 		return fmt.Errorf("signature %q: unknown part %q", sig.Name, sig.Part)
+	}
+
+	if sig.Precise && sig.Part != PartContents {
+		return fmt.Errorf("signature %q: only a contents rule can be precise", sig.Name)
+	}
+
+	return nil
+}
+
+func (sig *Signature) compile(skipSets map[string][]string, values map[string]string) error {
+	if err := sig.checkPart(); err != nil {
+		return err
 	}
 
 	sig.toEndOfLine = strings.Contains(sig.Regex, valuePrefix+"toEndOfLine}")

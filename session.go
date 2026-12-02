@@ -147,6 +147,10 @@ func (s *Session) RedactKeyValue(key, value string) string {
 	}
 
 	switch {
+	case isFreeTextEnv(key):
+		return s.redactTracked(value, runs, func(str string, t *tracker) string {
+			return s.r.redactBase64(s.r.redactSignatures(str, s.placeholders, scopePrecise, t), s.placeholders, scopePrecise, t)
+		})
 	case exempt:
 		return s.redactTracked(value, runs, func(str string, t *tracker) string {
 			return s.r.redactValue(str, s.placeholders, t)

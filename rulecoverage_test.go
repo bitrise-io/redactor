@@ -131,9 +131,11 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 	},
 	"code_token": {
 		{"an identifier", []string{"  19 |         session.refreshToken = newValue", "  52 |         store.accessToken = credentials.accessToken"}},
-		{"selector labels or a Gradle task under modules", []string{"> Task :core:credentials:impl:lint", "> Task :lib:tokens:data:compileDebugKotlin", "credentials: admin:test"}},
+		// A task path that starts with a colon has no label in it (the before of the rules); one given
+		// without it, as ./gradlew takes it, does.
+		{"selector labels or a Gradle task under modules", []string{"./gradlew core:credentials:impl:lint", "./gradlew lib:tokens:data:compileDebugKotlin", "credentials: admin:test"}},
 		{"the label again", []string{"  27 |         let upload = Uploader(token: token, retries: retries)", "    api_key: value"}},
-		{"a bare Gradle task", []string{"> Task :feature:tokens:lint", "> Task :app:credentials:dependencies"}},
+		{"a bare Gradle task", []string{"./gradlew feature:tokens:lint", "./gradlew app:credentials:dependencies"}},
 		{"a fetch credentials mode", []string{`fetch(url, {"credentials":"omit"})`, "credentials: same-origin"}},
 		{"a Maven coordinate", []string{"implementation androidx.credentials:credentials:1.5.0"}},
 	},

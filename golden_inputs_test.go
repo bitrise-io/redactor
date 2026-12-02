@@ -660,6 +660,24 @@ var goldenProbes = []struct { //nolint:gochecknoglobals
 	{nil, "", "token='abc')\\nx=\"keep me\""},
 	{nil, "", "--token \"abc\")\\nnext line keep"},
 	{nil, "", "token=\"abc\"\\nx=keep"},
+	// The over-redaction of 1.0.1 the migration dry runs of its consumers found, and what next to it
+	// is still redacted.
+	{nil, "BITRISE_CACHE_HIT__gradle-cache-key", rep("9a8b7c6d", 8)},
+	{nil, "BITRISE_CACHE_HIT__gradle-cache-key", "token=abc123def456"},
+	{nil, "BITRISE_CACHE_HIT_gradle", rep("9a8b7c6d", 8)},
+	{nil, "EXPO_UNSAFE_DOTENV_KEYS", "PORT,API_URL,SENTRY_DSN"},
+	{nil, "EXPO_UNSAFE_DOTENV_KEYS", "PORT"},
+	{nil, "API_DOTENV_KEYS", "PORT,API_URL"},
+	{nil, "GIT_CLONE_COMMIT_MESSAGE_BODY", "Docs: set the Authorization: Bearer <token>. Then run it with --correlation-key abc"},
+	{nil, "GIT_CLONE_COMMIT_MESSAGE_BODY", "fix: drop gh" + "p_" + rep("a1B2", 9) + " from the config"},
+	{[]string{"hunter2"}, "RELEASE_NOTES", "the password is hunter2"},
+	{nil, "BITRISE_GIT_CHANGED_FILES", "Pods/OpenWrapSDK/OpenWrapSDK.xcframework/ios-arm64_x86_64-simulator/OpenWrapSDK.framework/Headers/OpenWrapSDK.h"},
+	{nil, "BITRISE_GIT_CHANGED_FILES", "Pods/Acme/Acme.xcframework/kJ8sQ2mZ7xT4vB9nR1cW6yH3fD5gL0pAoEiUuY4a/Acme.framework/Acme"},
+	{nil, "", "./gradlew :feature:secret:test :feature:password:clean"},
+	{nil, "", "./gradlew :feature:secret:test --password=hunter2 -Psigning.password=hunter3"},
+	{nil, "", "bazel test //feature/secret:tests //feature/password:lib"},
+	{nil, "", "git config --global url.\"https://x-access-token:${GITHUB_TOKEN}@github.com/\".insteadOf \"https://github.com/\""},
+	{nil, "", "git clone https://user:${A}xyz@github.com/acme/app.git"},
 }
 
 // goldenCorpus collects the inputs of the golden corpus, each once.

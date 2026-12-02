@@ -98,26 +98,68 @@ var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|no
 // (envNameListKey) upper-case words before ENVS, ENV_NAMES, VARS or VARIABLES (EXPORTED_ENVS) of
 // which none names a secret (secretWord: KEY_VARS). Under any other key, one that ends in
 // KEYS too, such a value may be a password made of words.
+//
+// Under a key that ends in ENV_KEYS or DOTENV_KEYS (EXPO_UNSAFE_DOTENV_KEYS), whose words before
+// that name no secret either, a list of two names or more may have names without an underscore
+// (dotenvNameList: PORT,API_URL).
 var (
 	envNameList    = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
 	envNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
+	dotenvKeysKey  = regexp.MustCompile(`^([A-Z]+(?:_[A-Z]+)*)_(?:DOT)?ENV_KEYS$`)
+	dotenvNameList = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))*(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))*)+$`)
 	secretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 
 func isEnvNameList(key, value string) bool {
+	if m := dotenvKeysKey.FindStringSubmatch(key); m != nil && !secretWord.MatchString(m[1]) {
+		return envNameList.MatchString(value) || dotenvNameList.MatchString(value)
+	}
+
 	listKey := key == "DestinationKeys" || key == "SourceKeys" || envNameListKey.MatchString(key) && !secretWord.MatchString(key)
 
 	return listKey && envNameList.MatchString(value)
 }
 
+// freeTextKeySuffix matches the end of a key whose value is free text too: a cache key or a version
+// key, which a step builds from words, paths and checksums.
+var freeTextKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:cache|version)_key$`)
+
+// isFreeTextEnv reports whether an env holds prose or other free text, a commit message or release
+// notes, where a label is a word of a sentence (set the Authorization: Bearer <token>). Only the
+// declared secrets and the precise signatures apply to it.
+func isFreeTextEnv(name string) bool {
+	switch name {
+	case "BITRISE_GIT_MESSAGE", "BITRISE_GIT_COMMIT_MESSAGES",
+		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
+		"RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName:
+		return true
+	default:
+		return freeTextKeySuffix.MatchString(name)
+	}
+}
+
+// cacheHitKeyPrefix starts the key of the env a Bitrise cache step sets for each key it restored,
+// to the checksum of what it restored, or to exact or partial.
+const cacheHitKeyPrefix = "BITRISE_CACHE_HIT__"
+
 // commandEnvSuffix matches the *_COMMAND / *_CMD / *_SCRIPT env-key naming convention.
 var commandEnvSuffix = regexp.MustCompile(`(?i)(_command|_cmd|_script)$`)
 
-// shellVarRef matches an inline value that is only a shell variable reference — `$FOO`, `${FOO}`,
-// optionally in double quotes and with a trailing line-continuation (`"$FOO" \`). Such a value holds
-// no literal secret, so the rules that keep a label leave it as it is (`--api-key "$NAME"`). One that
-// opens with a single quote is a literal to the shell, and no reference.
-var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?["'\s\\]*$`)
+// envVarName matches the name of an env a shell variable reference may stand for: upper-case words
+// and digits joined by underscores, one at least (GITHUB_TOKEN). A password may start with a $
+// ($Hunter2, ${pass}, $ABC), so a reference to any other name is taken for one.
+const envVarName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`
+
+// shellVarRef matches an inline value that is only a reference to an env, $NAME or ${NAME}
+// (envVarName), optionally in double quotes and with a trailing line-continuation (`"$NAME" \`). Such
+// a value holds no literal secret, so the rules that keep a label leave it as it is
+// (`--api-key "$NAME"`). One that opens with a single quote is a literal to the shell, and no
+// reference. So is the password of a URL's user info that is only a reference, with the host and the
+// path after it and, after a quote glued to them, text without a digit
+// (x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label in the user name finds it.
+var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$|` +
+	`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?(?:/[^\s"']*)?(?:["'][^\n0-9]*)?$`)
 
 func isCommandEnv(name string) bool {
 	switch strings.ToLower(name) {
@@ -168,6 +210,10 @@ type Signature struct {
 	// SkipSets names sets of the config whose regexps are further values to leave alone, matched
 	// against the same text as Skip.
 	SkipSets []string `yaml:"skipSets,omitempty"`
+	// Precise marks a contents signature that knows a secret by a shape of its own (a provider's
+	// prefix, a JWT, a key block) and not by a label or a guess. Only these apply to the envs that hold
+	// prose (isFreeTextEnv), where a label is a word of a sentence.
+	Precise bool `yaml:"precise,omitempty"`
 
 	before   *regexp.Regexp
 	skip     *regexp.Regexp
@@ -304,7 +350,7 @@ func isExemptEnv(name, value string) bool {
 func isPlainEnv(name, value string) bool {
 	trimmed := strings.TrimSpace(value)
 
-	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) {
+	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) || strings.HasPrefix(name, cacheHitKeyPrefix) {
 		return true
 	}
 
@@ -328,9 +374,15 @@ const (
 	scopeContents scope = iota
 	// scopeLine is every contents and every freeform signature, for a line.
 	scopeLine
+	// scopePrecise is the precise contents signatures, for the value of an env of free text.
+	scopePrecise
 )
 
 func (sig *Signature) in(sc scope) bool {
+	if sc == scopePrecise {
+		return sig.Part == PartContents && sig.Precise
+	}
+
 	return sig.Part == PartContents || sig.Part == PartFreeform && sc == scopeLine
 }
 

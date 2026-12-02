@@ -314,6 +314,23 @@ func goldenEnvNameListKey(key string) bool {
 
 func anyKey(string) bool { return true }
 
+// goldenFreeTextKey is a key of an env of free text: a commit message, release notes, and the others
+// 1.0.2 lists, or a key that ends in CACHE_KEY or VERSION_KEY as a word.
+func goldenFreeTextKey(key string) bool {
+	return regexp.MustCompile(`^(?:BITRISE_GIT_MESSAGE|BITRISE_GIT_COMMIT_MESSAGES|GIT_CLONE_COMMIT_MESSAGE_SUBJECT|` +
+		`GIT_CLONE_COMMIT_MESSAGE_BODY|RELEASE_NOTES|ITERM_PROFILE|BITRISE_JIRA_ACCOUNT_ID|BITRISE_SECRET_FILTERING|` +
+		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST)$|(?i:(?:^|[^a-z])(?:cache|version)_key$)`).MatchString(key)
+}
+
+// goldenDotenvKey is a key that ends in ENV_KEYS or DOTENV_KEYS after upper-case words that name no
+// secret.
+func goldenDotenvKey(key string) bool {
+	m := regexp.MustCompile(`^([A-Z]+(?:_[A-Z]+)*)_(?:DOT)?ENV_KEYS$`).FindStringSubmatch(key)
+
+	return m != nil && !regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|`+
+		`gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`).MatchString(m[1])
+}
+
 // matchAfter returns covers for an exception whose text matches kept, after what matches before (or
 // anything when before is nil).
 func matchAfter(before, kept *regexp.Regexp) func(string, int) int {
@@ -531,6 +548,21 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 	{"a token prefix inside a compilation cache key of Xcode", nil, matchAfter(
 		regexp.MustCompile(`(?:[0-9]~[A-Za-z0-9_-]{0,125}|[0-9]\\~[A-Za-z0-9_-]{0,124})[A-Za-z0-9]$`),
 		regexp.MustCompile(`^(?:hf_|gh[pousr]_|github_pat_|gl[a-z]+-|npm_|bitpat_)[A-Za-z0-9_.-]+`))},
+	// The fixes of 1.0.2, for what the migrations of its consumers found.
+	{"the value of a cache hit env, whose key no name rule judges", func(key string) bool { return strings.HasPrefix(key, "BITRISE_CACHE_HIT__") },
+		func(in string, start int) int { return len(in) - start }},
+	{"names of envs, two or more, under a key that ends in ENV_KEYS or DOTENV_KEYS", goldenDotenvKey, matchAfter(regexp.MustCompile(`^\s*$`),
+		regexp.MustCompile(`^[A-Z]+[0-9]*(?:_[A-Z0-9]+)*(?:,\s*[A-Z]+[0-9]*(?:_[A-Z0-9]+)*)+\s*$`))},
+	{"a word after a label in an env of free text", goldenFreeTextKey, matchAfter(
+		regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret|tokens?|credentials?|key|authorization|account[-_]?id|_pat)(?:[-_.]?[a-z0-9]+)*["']?[ \t]*(?:=>|[:=])?[ \t]*$`),
+		regexp.MustCompile(`^((?i:(?:bearer|basic)[ \t]+)?\S+)`))},
+	{"the rest of a Gradle task path or a Bazel label after a label in it", nil, matchAfter(
+		regexp.MustCompile(`(?:(?:^|[\s"'=(\[,]):(?:[A-Za-z0-9_-]+:)+|//(?:[A-Za-z0-9_.-]+/)*)(?i:passw(?:or)?d|passphrase|secret|tokens?|credentials?):$`),
+		regexp.MustCompile(`^([^\n]*)`))},
+	{"the path inside a framework, after its name and the dot", nil, matchAfter(regexp.MustCompile(`[A-Za-z0-9_+-]\.$`),
+		regexp.MustCompile(`^((?:xc)?framework/[A-Za-z0-9_/+-]*)`))},
+	{"a shell variable as the password of a URL", nil, matchAfter(regexp.MustCompile(`://$`),
+		regexp.MustCompile(`^((?:[^\s/@:]*:)?\$(?:`+envVarName+`|\{`+envVarName+`\}))@`))},
 }
 
 // TestRedactsAtLeastWhatVersion1Did holds the redactor to invariant 1 of 1.0.1: on the inputs of the

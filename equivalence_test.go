@@ -39,15 +39,19 @@ var refBase64Run = regexp.MustCompile(`[A-Za-z0-9+/_-]{20,}={0,2}`)
 var refBase64Candidate = regexp.MustCompile(`[A-Za-z0-9+/_-]{20,}(?:\s+[A-Za-z0-9+/_-]{20,})*={0,2}`)
 
 // The signatures a string goes through: a line through the contents and the freeform ones, the value
-// of an env through the contents ones.
+// of an env through the contents ones, and the value of an env of free text through the precise ones.
 const (
 	refLine     = "line"
 	refContents = "contents"
+	refPrecise  = "precise"
 )
 
 func refApplies(sig *Signature, to string) bool {
-	if to == refLine {
+	switch to {
+	case refLine:
 		return sig.Part == PartContents || sig.Part == PartFreeform
+	case refPrecise:
+		return sig.Part == PartContents && sig.Precise
 	}
 
 	return sig.Part == PartContents
@@ -795,7 +799,7 @@ func (s *Session) refKeyValue(key, value string) string {
 	case len(runs) > 0 && refOnlyPlaceholders.MatchString(masked):
 		return masked
 	case exempt:
-		return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, nil))
+		return s.refTracked(value, runs, s.r.refSteps(refExemptScope(key), s.placeholders, nil))
 	case isCommandEnv(key):
 		return s.refTracked(value, runs, s.r.refSteps(refLine, s.placeholders, nil))
 	}
@@ -812,6 +816,16 @@ func (s *Session) refKeyValue(key, value string) string {
 	return s.refTracked(value, runs, s.r.refSteps(refContents, s.placeholders, random))
 }
 
+// refExemptScope is the signatures the value of an exempt env goes through: the precise ones for an
+// env of free text, every contents one for any other.
+func refExemptScope(key string) string {
+	if refFreeText.MatchString(key) {
+		return refPrecise
+	}
+
+	return refContents
+}
+
 // refMaskedValue matches a value masked upstream, and refEnvNameList and refEnvNameListKey a list of
 // names of envs and a key that says its value is one, which refSecretWord says it is not when it
 // names a secret; DestinationKeys and SourceKeys are lists whatever they name.
@@ -820,12 +834,26 @@ var (
 	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
 	refEnvNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
 	refListKeys       = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys)$`)
-	refSecretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
+	refDotenvKeysKey  = regexp.MustCompile(`^([A-Z]+(?:_[A-Z]+)*)_(?:DOT)?ENV_KEYS$`)
+	refDotenvNames    = regexp.MustCompile(`^` + refDotenvName + `(?:,\s*` + refDotenvName + `)+$`)
+	refFreeText       = regexp.MustCompile(`^(?:BITRISE_GIT_MESSAGE|BITRISE_GIT_COMMIT_MESSAGES|GIT_CLONE_COMMIT_MESSAGE_SUBJECT|` +
+		`GIT_CLONE_COMMIT_MESSAGE_BODY|RELEASE_NOTES|ITERM_PROFILE|BITRISE_JIRA_ACCOUNT_ID|BITRISE_SECRET_FILTERING|` +
+		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST|.*[^A-Za-z](?i:cache|version)_(?i:key)|(?i:cache|version)_(?i:key))$`)
+	refSecretWord = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 
-const refEnvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
+const (
+	refEnvName    = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))+`
+	refDotenvName = `[A-Z]+\d*(?:_(?:[A-Z]+\d*|\d+))*`
+)
 
 func refEnvNames(key, value string) bool {
+	if m := refDotenvKeysKey.FindStringSubmatch(key); m != nil && !refSecretWord.MatchString(m[1]) {
+		value = strings.TrimSpace(value)
+
+		return refEnvNameList.MatchString(value) || refDotenvNames.MatchString(value)
+	}
+
 	listKey := refListKeys.MatchString(key) || refEnvNameListKey.MatchString(key) && !refSecretWord.MatchString(key)
 
 	return listKey && refEnvNameList.MatchString(strings.TrimSpace(value))
@@ -852,7 +880,12 @@ func (r *Redactor) refSteps(to string, p placeholders, last func(string) []refEd
 		}
 	}
 
-	steps = append(steps, func(str string) []refEdit { return r.refBase64Replacements(str, p, refLine) })
+	base64 := refLine
+	if to == refPrecise {
+		base64 = refPrecise
+	}
+
+	steps = append(steps, func(str string) []refEdit { return r.refBase64Replacements(str, p, base64) })
 	if last != nil {
 		steps = append(steps, last)
 	}
@@ -1277,9 +1310,10 @@ func TestMostBundledSignaturesHaveAPrefilter(t *testing.T) {
 // second for the way it ends, so their values go through the contents signatures.
 var equivalenceKeys = []string{"BUILD_LOG", "TOKEN_TTL", "SOME_KEY", "apiToken"} //nolint:gochecknoglobals
 
-// entryKeys are the env keys a whole entry is redacted under: exempt ones, whose values go through
-// the contents signatures and nothing that looks for random strings, and one that holds a command.
-var entryKeys = []string{"RELEASE_NOTES", "BITRISE_GIT_MESSAGE", "ESLINT_CACHE_KEY", "content"} //nolint:gochecknoglobals
+// entryKeys are the env keys a whole entry is redacted under: one of free text, whose value goes
+// through the precise signatures, exempt ones, whose values go through the contents signatures and
+// nothing that looks for random strings, and one that holds a command.
+var entryKeys = []string{"RELEASE_NOTES", "PWD", "SIGNING_PUBLIC_KEY", "BITRISE_CACHE_HIT__gradle", "content"} //nolint:gochecknoglobals
 
 func TestEquivalenceKeysCoverBothWaysToRedactAnEnv(t *testing.T) {
 	t.Parallel()
@@ -1302,7 +1336,7 @@ func TestEntryKeysCoverExemptAndCommandEnvs(t *testing.T) {
 
 	session := equivalenceRedactor(t).NewSession()
 
-	for i, exempt := range []bool{true, true, true, false} {
+	for i, exempt := range []bool{true, true, true, true, false} {
 		key := entryKeys[i]
 
 		require.Equal(t, exempt, isExemptEnv(key, line), key)
@@ -1310,7 +1344,18 @@ func TestEntryKeysCoverExemptAndCommandEnvs(t *testing.T) {
 		require.Equal(t, exempt, session.RedactKeyValue(key, line) == line, key)
 	}
 
-	require.True(t, isCommandEnv(entryKeys[3]))
+	// Only the label rules, which an exempt env goes through and one of free text does not, take it.
+	const labelled = "token=hunter2"
+
+	for i, freeText := range []bool{true, false, false, false} {
+		key := entryKeys[i]
+
+		require.Equal(t, freeText, isFreeTextEnv(key), key)
+		require.Equal(t, freeText, session.refKeyValue(key, labelled) == labelled, key)
+		require.Equal(t, freeText, session.RedactKeyValue(key, labelled) == labelled, key)
+	}
+
+	require.True(t, isCommandEnv(entryKeys[4]))
 }
 
 func TestRedactionMatchesTheReferenceOnExamples(t *testing.T) {
@@ -1324,7 +1369,7 @@ func TestRedactionMatchesTheReferenceOnExamples(t *testing.T) {
 			for _, v := range variants(example) {
 				require.Equal(t, r.refContentSignatures(v, session.placeholders), r.redactContentSignatures(v, session.placeholders, nil), "content: %q", v)
 
-				for to, sc := range map[string]scope{refLine: scopeLine, refContents: scopeContents} {
+				for to, sc := range map[string]scope{refLine: scopeLine, refContents: scopeContents, refPrecise: scopePrecise} {
 					require.Equal(t, r.refBase64(v, session.placeholders, to), r.redactBase64(v, session.placeholders, sc, nil), "base64 for %s: %q", to, v)
 				}
 
@@ -1407,7 +1452,7 @@ func TestRedactionMatchesTheReferenceOnGeneratedLines(t *testing.T) {
 
 		require.Equal(t, r.refContentSignatures(line, session.placeholders), r.redactContentSignatures(line, session.placeholders, nil), "case %d content: %q", i, line)
 
-		for to, sc := range map[string]scope{refLine: scopeLine, refContents: scopeContents} {
+		for to, sc := range map[string]scope{refLine: scopeLine, refContents: scopeContents, refPrecise: scopePrecise} {
 			require.Equal(t, r.refBase64(line, session.placeholders, to), r.redactBase64(line, session.placeholders, sc, nil), "case %d base64 for %s: %q", i, to, line)
 		}
 
