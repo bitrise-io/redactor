@@ -160,11 +160,27 @@ const envVarName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`
 // (envVarName), optionally in double quotes and with a trailing line-continuation (`"$NAME" \`). Such
 // a value holds no literal secret, so the rules that keep a label leave it as it is
 // (`--api-key "$NAME"`). One that opens with a single quote is a literal to the shell, and no
-// reference. So is the password of a URL's user info that is only a reference, with the host and the
-// path after it and, after a quote glued to them, text without a digit, all without a query
-// (x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label in the user name finds it.
-var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$|` +
-	`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?(?:/[^\s"'?#&=]*)?(?:["'][^\n0-9?#&=]*)?$`)
+// reference.
+var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$`)
+
+// userInfoRef matches the password of a URL's user info that is only a reference to an env, with the
+// host and the path after it and, after a quote glued to them, text without a digit, all without a
+// query (${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label at the end of the user name
+// (x-access-token:) finds it. userInfoBefore matches what stands before such a label: :// and the
+// rest of the user name.
+var (
+	userInfoRef = regexp.MustCompile(`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?` +
+		`(?:/[^\s"'?#&=]*)?(?:["'][^\n0-9?#&=]*)?$`)
+	userInfoBefore = regexp.MustCompile(`://[^\s/?#@:]*$`)
+)
+
+// refersToAnEnv reports whether rest, the value after a label that stands at s[at:] and is label, is
+// only a reference to an env: after any label (shellVarRef), or as the password of a URL's user info
+// when the label ends the user name (userInfoRef).
+func refersToAnEnv(s string, at int, label, rest string) bool {
+	return shellVarRef.MatchString(rest) ||
+		strings.HasSuffix(label, ":") && userInfoRef.MatchString(rest) && userInfoBefore.MatchString(s[max(0, at-beforeWindow):at])
+}
 
 func isCommandEnv(name string) bool {
 	switch strings.ToLower(name) {
@@ -294,13 +310,14 @@ func New(config *Config) (*Redactor, error) {
 	return &Redactor{config: config, freeText: freeTextSignatures(config.Signatures), key: key}, nil
 }
 
-// freeTextSignatures is the contents signatures, those that are not precise marked oneWord.
+// freeTextSignatures is the contents signatures, those that are not precise and keep a label marked
+// oneWord. One without a Replace takes its label with the credential, which ends the match.
 func freeTextSignatures(signatures []Signature) []Signature {
 	var out []Signature
 
 	for _, sig := range signatures {
 		if sig.Part == PartContents {
-			sig.oneWord = !sig.Precise
+			sig.oneWord = !sig.Precise && sig.Replace != ""
 			out = append(out, sig)
 		}
 	}

@@ -28,7 +28,7 @@ import (
 // production code for these, so a mistake in one of them is in both and no test here finds it:
 // keepsWhole and alreadyRedacted (whether a match or a value is placeholders already), randomSpans
 // (what looks random in an env value, with the paths, git objects and repository names it keeps),
-// isPlainEnv, isCommandEnv, secretReference, shellVarRef, namesASetting, decodeBase64 and the
+// isPlainEnv, isCommandEnv, secretReference, refersToAnEnv, namesASetting, decodeBase64 and the
 // placeholder itself. Their own tests are in redactor_test.go, and the golden corpus of 1.0.0
 // (TestRedactsAtLeastWhatVersion1Did) holds randomSpans to what 1.0.0 took. What decides that a
 // mask or a list of env names is exempt, how the text around a placeholder is split and that a URL's
@@ -271,7 +271,7 @@ func refReplacements(sig *Signature, re *regexp.Regexp, sets map[string][]string
 	for _, m := range matches {
 		found := s[m[0]:m[1]]
 
-		out := refReplaceOne(sig, re, sets, found, p)
+		out := refReplaceOne(sig, re, sets, s, m[0], found, p)
 		if out == found {
 			continue
 		}
@@ -644,16 +644,16 @@ func refWholeValue(value string, p placeholders) string {
 // refReplaceOne is what a match becomes, or the match itself when it is to be left alone. Whether
 // the match is placeholders already is asked of the production code (keepsWhole), which reads
 // CompiledRegex: TestTheReferenceExpandsValuesAsTheConfigDoes holds the two regexps to one text.
-func refReplaceOne(sig *Signature, re *regexp.Regexp, sets map[string][]string, found string, p placeholders) string {
-	rest, labelled := found, false
+func refReplaceOne(sig *Signature, re *regexp.Regexp, sets map[string][]string, s string, at int, found string, p placeholders) string {
+	rest, label, labelled := found, "", false
 
 	if refLabelled(sig) {
 		if g := re.FindStringSubmatch(found); len(g) > 1 {
-			rest, labelled = found[len(g[1]):], true
+			rest, label, labelled = found[len(g[1]):], g[1], true
 		}
 	}
 
-	if labelled && shellVarRef.MatchString(rest) || refSkips(sig, sets, rest) || sig.keepsWhole(found) {
+	if labelled && refersToAnEnv(s, at, label, rest) || refSkips(sig, sets, rest) || sig.keepsWhole(found) {
 		return found
 	}
 
@@ -891,7 +891,7 @@ func (r *Redactor) refSteps(to string, p placeholders, last func(string) []refEd
 		if sig := &r.config.Signatures[i]; refApplies(sig, to) {
 			if to == refFreeTextScope {
 				oneWord := *sig
-				oneWord.oneWord = !sig.Precise
+				oneWord.oneWord = !sig.Precise && sig.Replace != ""
 				sig = &oneWord
 			}
 

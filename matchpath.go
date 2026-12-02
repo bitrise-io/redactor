@@ -926,7 +926,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 		b = append(b, s[last:m[0]]...)
 		last = m[1]
 
-		out, start, end, copies := sig.replaceFound(found, p)
+		out, start, end, copies := sig.replaceFound(s, m[0], found, p)
 		if out == found {
 			b = append(b, found...)
 
@@ -973,7 +973,7 @@ func replaceAllMatches(sig *Signature, s string, p placeholders, t *tracker) str
 // a copy of some of that part in it: it may when what the template keeps is not what found starts and
 // ends with, and that part is then all of found. A caller puts placeholders around the ones already
 // in that part (aroundPlaceholders).
-func (sig *Signature) replaceFound(found string, p placeholders) (string, int, int, bool) {
+func (sig *Signature) replaceFound(s string, at int, found string, p placeholders) (string, int, int, bool) {
 	// A match whose value is a bare shell variable reference carries no literal secret — leave it
 	// intact instead of over-redacting.
 	rest := found
@@ -982,7 +982,7 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 		if m := sig.CompiledRegex.FindStringSubmatch(found); len(m) > 1 {
 			rest = found[len(m[1]):]
 
-			if shellVarRef.MatchString(rest) {
+			if refersToAnEnv(s, at, m[1], rest) {
 				return found, 0, 0, false
 			}
 		}
@@ -1034,7 +1034,7 @@ func (sig *Signature) leavesInOnePass(s string, m []int) bool {
 			group = m[3] - m[2]
 		}
 
-		if shellVarRef.MatchString(found[group:]) || sig.skips(found[group:]) {
+		if refersToAnEnv(s, m[0], found[:group], found[group:]) || sig.skips(found[group:]) {
 			return true
 		}
 	} else if sig.skips(found) {

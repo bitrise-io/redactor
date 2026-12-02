@@ -4640,6 +4640,17 @@ func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
 		}
 	}
 
+	// A rule that takes its label with the credential takes it there too, spaces in between.
+	codeClimate := "CODECLIMATE token " + strings.Repeat("0a1b2c3d", 8)
+	artifactory := "artifactory key " + strings.Repeat("aB3dE5fG", 14)
+
+	for _, value := range []string{"rotate the " + codeClimate, "rotate the " + artifactory} {
+		got := s.RedactKeyValue("RELEASE_NOTES", value)
+		assert.NotContains(t, got, strings.Repeat("0a1b2c3d", 8), value)
+		assert.NotContains(t, got, strings.Repeat("aB3dE5fG", 14), value)
+		assert.True(t, strings.HasPrefix(got, "rotate the <hmac@"), got)
+	}
+
 	// The same prose under an env that holds no free text is judged by the label rules in full.
 	for _, key := range []string{"BUILD_NOTES", "PWD"} {
 		assert.Equal(t, "Docs: set the Authorization: "+s.Placeholder("Bearer <token>.")+" Then run it.",
@@ -4732,6 +4743,15 @@ func Test_Redact_AShellVariableAsURLCredentials(t *testing.T) {
 		"git clone https://oauth2:${CI_JOB_TOKEN}@gitlab.example.com:8443/acme/app.git",
 	} {
 		assert.Equal(t, line, s.Redact(line))
+	}
+
+	// Only in a URL's user info: after any other label a reference with a host glued to it is a value.
+	for _, line := range []string{
+		"deploy --password ${GITHUB_TOKEN}@example.com",
+		"deploy --token=${GITHUB_TOKEN}@example.com",
+		"password: $GITHUB_TOKEN@example.com/x",
+	} {
+		assert.NotContains(t, s.Redact(line), "@example.com", line)
 	}
 
 	// A literal secret in the query after the reference is still found.
