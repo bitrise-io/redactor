@@ -44,10 +44,11 @@ var hashKey = regexp.MustCompile(`(?i)sha[0-9]*(?:[^a-z]|$)|sha(?:sum)?$|checksu
 	`buildid|objectid|entry)s?(?:[^a-z]|$)`)
 
 // commitKey matches the keys that end in a word a commit is often kept under although it names
-// nothing (MERGE_BASE, SENTRY_RELEASE, BEFORE). Other things are kept under such words too, a keystore
-// under RELEASE, so only a value that is nothing but a commit hash, a gitObject, is left to them.
+// nothing (MERGE_BASE, SENTRY_RELEASE, BEFORE), or in commit glued to the word before it
+// (LASTCOMMIT, CODECOMMIT). Other things are kept under such words too, a keystore under RELEASE, so
+// only a value that is nothing but a commit hash, a gitObject, is left to them.
 var (
-	commitKey = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:base|release|current|before|after)s?$`)
+	commitKey = regexp.MustCompile(`(?i)(?:(?:^|[^a-z])(?:base|release|current|before|after)s?|commit)$`)
 	gitObject = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 

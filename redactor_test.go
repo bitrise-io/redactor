@@ -4607,6 +4607,7 @@ func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
 		"GIT_CLONE_COMMIT_MESSAGE_BODY", "RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
 		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", "BITRISE_SECRET_ENV_KEY_LIST",
 		"GRADLE_CACHE_KEY", "APP_VERSION_KEY",
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION",
 	} {
 		for value, want := range map[string]string{
 			"fix: drop " + githubToken + " from the config": "fix: drop " + s.Placeholder(githubToken) + " from the config",
@@ -4769,4 +4770,90 @@ func Test_Redact_AShellVariableAsURLCredentials(t *testing.T) {
 	} {
 		assert.Equal(t, want, s.Redact(line), line)
 	}
+}
+
+// A key that ends in Flag or Version names a setting: the name rules leave its value, which the
+// other rules still judge.
+func Test_RedactKeyValue_KeysThatEndInFlagOrVersion(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+	random := "mP4tW8qB1nZ6xC3vR7kL2sD9fG5hJ0aYoEiUuQ+/N7b="
+
+	for key, value := range map[string]string{
+		"autofillDisableAuthRequirementBuildFlag": "some-hyphen-words",
+		"SECRET_SCANNING_FLAG":                    "enabled",
+		"AppleAuth_coreVersion":                   "1.2.3",
+		"googlePlayServicesAuthVersion":           "21.0.1",
+	} {
+		assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		assert.Equal(t, s.Placeholder(githubToken), s.RedactKeyValue(key, githubToken), key)
+	}
+
+	assert.Equal(t, s.Placeholder(random), s.RedactKeyValue("autofillDisableAuthRequirementBuildFlag", random))
+
+	// Only as the last word of the key.
+	for _, key := range []string{"AUTH_FLAG_TOKEN", "SECRET_VERSION_KEY_ID", "AUTH_TOKEN"} {
+		assert.Equal(t, s.Placeholder("some-hyphen-words"), s.RedactKeyValue(key, "some-hyphen-words"), key)
+	}
+}
+
+// A key that ends in commit glued to the word before it holds a commit: only a git object, 40 or 64
+// lower-case hexadecimal digits, is left under it.
+func Test_RedactKeyValue_CommitGluedToAWord(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	sha1 := strings.Repeat("0a1b2c3d", 5)
+	sha256 := strings.Repeat("0a1b2c3d", 8)
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+	random := "qX5rT1wZ8mB3nC7vK2pL9sD4fG6hJ0aYoEiUuR+/P2c="
+
+	for _, key := range []string{"CODECOMMIT", "CURSORCOMMIT", "LASTCOMMIT"} {
+		for _, value := range []string{sha1, sha256} {
+			assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		}
+
+		for _, value := range []string{strings.ToUpper(sha1), random, githubToken, sha1 + "0"} {
+			assert.Equal(t, s.Placeholder(value), s.RedactKeyValue(key, value), key)
+		}
+
+		assert.Equal(t, "at "+s.Placeholder(sha1), s.RedactKeyValue(key, "at "+sha1), key)
+	}
+}
+
+// A value masked upstream is left: in a URL's user info, and in quotes with spaces or escaped line
+// ends after the mask, as a key file in JSON has it. A mask with more glued to it, or a word with a
+// digit after it, is not.
+func Test_Redact_MaskedMarkersAreLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		"git clone https://[REDACTED]@github.com/acme/app.git",
+		"git clone https://user:[REDACTED]@github.com/acme/app.git",
+		"grpcs://[REDACTED]@remote.example.com",
+		"pip install --index-url https://ci:****@pypi.example.com/simple app",
+		`{"private_key": "[REDACTED]\n", "client_email": "ci@example.iam.gserviceaccount.com"}`,
+		`{"private_key": "[REDACTED]\r\n"}`,
+		`{"private_key": "[REDACTED] "}`,
+	} {
+		assert.Equal(t, line, s.Redact(line))
+	}
+
+	for _, line := range []string{
+		"git clone https://user:[REDACTED]x@github.com/acme/app.git",
+		"git clone https://user:hunter2@github.com/acme/app.git",
+		`{"private_key": "[REDACTED]x"}`,
+		`{"private_key": "****abc"}`,
+		"password: [REDACTED] hunter2",
+		`{"private_key": "[REDACTED]\nhunter2"}`,
+	} {
+		assert.NotEqual(t, line, s.Redact(line), line)
+	}
+
+	assert.Equal(t, `[REDACTED]\n`, s.RedactKeyValue("PRIVATE_KEY", `[REDACTED]\n`))
+	assert.Equal(t, s.Placeholder("[REDACTED]x"), s.RedactKeyValue("PRIVATE_KEY", "[REDACTED]x"))
 }

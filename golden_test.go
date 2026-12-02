@@ -323,7 +323,7 @@ func goldenFreeTextKey(key string) bool {
 
 	return regexp.MustCompile(`^(?:BITRISE_GIT_MESSAGE|BITRISE_GIT_COMMIT_MESSAGES|GIT_CLONE_COMMIT_MESSAGE_SUBJECT|` +
 		`GIT_CLONE_COMMIT_MESSAGE_BODY|RELEASE_NOTES|ITERM_PROFILE|BITRISE_JIRA_ACCOUNT_ID|BITRISE_SECRET_FILTERING|` +
-		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST)$|(?i:(?:^|[^a-z])(?:cache|version)_key$)`).MatchString(key)
+		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST|BUILDKITE_MESSAGE|CI_COMMIT_MESSAGE|CI_COMMIT_TITLE|CI_COMMIT_DESCRIPTION)$|(?i:(?:^|[^a-z])(?:cache|version)_key$)`).MatchString(key)
 }
 
 // goldenDotenvKey is a key that ends in ENV_KEYS or DOTENV_KEYS after upper-case words that name no
@@ -526,7 +526,7 @@ func forgeURLFromItsHost(in string, start int) int {
 var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 	{"the host and path after a URL's password that is a placeholder already", nil, urlHostAndPath},
 	{"a value masked upstream", anyKey, matchAfter(regexp.MustCompile(`^\s*$`),
-		regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)\s*$`))},
+		regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)(?:(?:\\r)?\\n|\s)*$`))},
 	{"names of envs under a key that says so", goldenEnvNameListKey, matchAfter(regexp.MustCompile(`^\s*$`),
 		regexp.MustCompile(`^[A-Z]+[0-9]*(?:_[A-Z0-9]+)+(?:,\s*[A-Z]+[0-9]*(?:_[A-Z0-9]+)+)*\s*$`))},
 	{"the rest of an absolute path after a dot directory", anyKey, afterDotDirectory},

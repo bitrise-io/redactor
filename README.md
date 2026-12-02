@@ -125,7 +125,8 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
   webhook or a secret (`SLACK_WEBHOOK_URL`).
 - **What looks random in an env value** (only there: in a log line it can't be told from a hash): 32+
   hexadecimal digits, or 40+ characters with a random look, unless the key names a hash or an id
-  (`GITHUB_SHA`, `TRACE_ID`) or the value says so (`sha256:…`). The look is a guess: it takes about
+  (`GITHUB_SHA`, `TRACE_ID`), a key that ends in `commit` holds only a git object (`LASTCOMMIT`),
+  or the value says so (`sha256:…`). The look is a guess: it takes about
   95% of 44-character base64, 65% of 56-character base32 and 32% of 40-character lower-case letters
   and digits, and the tail of some URLs and paths with a hash or a long number in them.
 - **Base64**: a run of 20+ characters that decodes to printable text a `contents` or `freeform`
@@ -137,14 +138,17 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
 
 - **Ordinary words and settings.** `key` and `account` are labels only when qualified (`api_key`,
   `account_id`) or, for `key`, in a URL query (`Press any key to continue` stays). A label or key
-  that names a setting is no secret (`token_type`, `TOKEN_URL`, `AUTH_TYPE`, `PASSWORD_FILE`).
+  that names a setting is no secret (`token_type`, `TOKEN_URL`, `AUTH_TYPE`, `PASSWORD_FILE`,
+  `AuthRequirementFlag`, `googlePlayServicesAuthVersion`).
 - **Source code** that compilers quote (`token: token)`, `func login(password: String)`) and Gradle
   task names. The price: an unquoted, letters-only value shaped like an identifier (`token: fooBar`).
-- **A word of a Gradle task path or a Bazel label**, alone or in a longer name (`:feature:secret:test`,
-  `:feature:client-secret:test`, `//feature/password:lib`, `//tools/api_token:upload`, `@repo//auth/token:lib`) is no label for a password, a secret, a token or a credential; a label
-  after the task or the target still is (`:app:test --password=…`).
-- **Values already masked** (`[REDACTED]`, `****`, `<unset>`) and empty entries of an env dump
-  (`DEPLOY_TOKEN: BUILD_STATUS:0 CI:true`).
+- **A word of a Gradle task path or a Bazel label**, alone or in a longer name
+  (`:feature:secret:test`, `:feature:client-secret:test`, `//feature/password:lib`,
+  `//tools/api_token:upload`, `@repo//auth/token:lib`) is no label for a password, a secret, a token
+  or a credential; a label after the task or the target still is (`:app:test --password=…`).
+- **Values already masked** (`[REDACTED]`, `****`, `<unset>`), also as a URL's user name or
+  password and in quotes with escaped line ends after the mask (`"[REDACTED]\n"`), and empty
+  entries of an env dump (`DEPLOY_TOKEN: BUILD_STATUS:0 CI:true`).
 - **References to an env** whose name is upper-case words joined by underscores (`--token
   "$DEPLOY_TOKEN"`, `Bearer ${NPM_AUTH_TOKEN}`), also as a URL's password
   (`https://x-access-token:${GITHUB_TOKEN}@github.com/`), and command substitutions
@@ -168,7 +172,8 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
   (`BITRISE_CACHE_HIT__<cache key>`), a few keys that only look secret (`SSH_AUTH_SOCK`, `PWD`), and
   keys ending like `cache_key`, `public_key`, `restore_keys`.
 - **Envs of free text** (`isFreeTextEnv`): commit messages and release notes (`BITRISE_GIT_MESSAGE`,
-  `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`), `ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, the
+  `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`, `BUILDKITE_MESSAGE`, `CI_COMMIT_MESSAGE`,
+  `CI_COMMIT_TITLE`, `CI_COMMIT_DESCRIPTION`), `ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, the
   secret filtering settings and keys ending in `cache_key` or `version_key`. Declared secrets and the
   `contents` signatures apply, but a label rule takes a value of one word only: a value that runs
   into the sentence after it (`set the Authorization: Bearer <token>. Then …`, a quoted phrase), or a

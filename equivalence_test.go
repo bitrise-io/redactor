@@ -845,7 +845,7 @@ func refExemptScope(key string) string {
 // names of envs and a key that says its value is one, which refSecretWord says it is not when it
 // names a secret; DestinationKeys and SourceKeys are lists whatever they name.
 var (
-	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+	refMaskedValue    = regexp.MustCompile(`^(?:\[REDACTED\]|\*\*\*+|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)(?:(?:\\r)?\\n)*$`)
 	refEnvNameList    = regexp.MustCompile(`^` + refEnvName + `(?:,\s*` + refEnvName + `)*$`)
 	refEnvNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
 	refListKeys       = regexp.MustCompile(`^(?:DestinationKeys|SourceKeys)$`)
@@ -853,7 +853,7 @@ var (
 	refDotenvNames    = regexp.MustCompile(`^` + refDotenvName + `(?:,\s*` + refDotenvName + `)+$`)
 	refFreeText       = regexp.MustCompile(`^(?:BITRISE_GIT_MESSAGE|BITRISE_GIT_COMMIT_MESSAGES|GIT_CLONE_COMMIT_MESSAGE_SUBJECT|` +
 		`GIT_CLONE_COMMIT_MESSAGE_BODY|RELEASE_NOTES|ITERM_PROFILE|BITRISE_JIRA_ACCOUNT_ID|BITRISE_SECRET_FILTERING|` +
-		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST|.*[^A-Za-z](?i:cache|version)_(?i:key)|(?i:cache|version)_(?i:key))$`)
+		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST|BUILDKITE_MESSAGE|CI_COMMIT_MESSAGE|CI_COMMIT_TITLE|CI_COMMIT_DESCRIPTION|.*[^A-Za-z](?i:cache|version)_(?i:key)|(?i:cache|version)_(?i:key))$`)
 	refSecretWord = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 

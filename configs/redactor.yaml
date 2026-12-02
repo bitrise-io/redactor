@@ -14,8 +14,9 @@ skipSets:
     - '(?:""|'''')[\s)\]},;]*$'
   # A value something upstream has masked already. Only when nothing is glued to the mask.
   masked:
-    # [REDACTED], ****, and after it the other entries of an env dump: BUILD_NUMBER:6810 CI:true
-    - '["'']?(?:\[REDACTED\]|\*{3,})["'']?(?:[\s,;)\]}](?:[^"0-9]*|(?:\s*[A-Za-z_][A-Za-z0-9_.-]*[:=]\S*)*\s*))?$'
+    # [REDACTED], ****, and after it the other entries of an env dump: BUILD_NUMBER:6810 CI:true; in
+    # quotes with spaces or escaped line ends after it, as a masked key file in JSON: "[REDACTED]\n"
+    - '["'']?(?:\[REDACTED\]|\*{3,})(?:[ \t]|(?:\\r)?\\n)*["'']?(?:[\s,;)\]}](?:[^"0-9]*|(?:\s*[A-Za-z_][A-Za-z0-9_.-]*[:=]\S*)*\s*))?$'
     # <unset>, with nothing after it
     - '["'']?<[A-Za-z_ -]+>["'']?[\s)\]},;]*$'
   # The next entries of an env dump, where this one has no value: `TOKEN: BUILD_STATUS:0 CI:true`.
@@ -145,7 +146,17 @@ signatures:
     # (`x-access-token:${GITHUB_TOKEN}@`) is left; a password may start with a $ (`$Hunter2`).
     regex: '(:(?:\\*\/){2})(?:[^/\s?#"''<>]|<(?:hmac|sha256)@[0-9a-f]{8}>)+@'
     replace: '$1[REDACTED]@'
-    skip: '^(?:[^:@\s]*:)?\$(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\{[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\})@$'
+    skips:
+      - name: 'a reference to an env'
+        regex: '^(?:[^:@\s]*:)?\$(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|\{[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\})@$'
+        examples:
+          - 'git clone https://x-access-token:${GITHUB_TOKEN}@github.com/acme/app.git'
+          - 'git clone https://$GIT_TOKEN@github.com/acme/app.git'
+      - name: 'a mask'
+        regex: '^(?:[^:@\s]*:)?(?:\[REDACTED\]|\*{3,})@$'
+        examples:
+          - 'git clone https://[REDACTED]@github.com/acme/app.git'
+          - 'grpcs://****@remote.example.com'
     name: URL credentials
     precise: true
   - part: 'contents'
@@ -655,6 +666,12 @@ signatures:
     name: 'SonarQube token'
   - part: 'contents'
     regex: '([\w+]{1,24})(://)([^$<]{1})([^\s";]{1,}):([^$<]{1})([^\s";/]{1,})@[-a-zA-Z0-9@:%._\+~#=]{1,256}\.[a-zA-Z0-9()]{1,24}([^\s]+)'
+    skips:
+      - name: 'a masked password'
+        regex: '^[\w+]{1,24}://[^\s";:]+:(?:\[REDACTED\]|\*{3,})@[^\s]*$'
+        examples:
+          - 'git clone https://user:[REDACTED]@github.com/acme/app.git'
+          - 'pip install --index-url https://ci:****@pypi.example.com/simple app'
     name: 'Username and password in URI'
   - part: 'contents'
     regex: '(?i)(username|user)=?([^$<]{1})([^\s\\\";]{1,})(;|,|:)?(password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*)(?:[;,:]?(?:password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*))*'

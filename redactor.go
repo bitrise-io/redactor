@@ -68,9 +68,10 @@ var exemptKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:(?:cache(?:_primary
 	`key[_.](?:alias|prefix|name|unique)|restore[-_]keys)$|^git_config_key_\d+$`)
 
 // plainKeySuffix matches the end of a key whose value is a setting about a secret and not the secret:
-// AUTH_TYPE, TOKEN_TTL, COOKIE_DOMAIN. Its name is no reason to replace its value.
+// AUTH_TYPE, TOKEN_TTL, COOKIE_DOMAIN, a build flag or a dependency's version (AuthRequirementFlag,
+// googlePlayServicesAuthVersion). Its name is no reason to replace its value.
 var plainKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:type|method|domain|host|algorithm|rounds|name|secure|enabled|mode|timeout|` +
-	`ttl|expiry|length|count|size|seconds|prefix|url|uri|path|file|dir|always_auth)$`)
+	`ttl|expiry|length|count|size|seconds|prefix|url|uri|path|file|dir|always_auth|flag|version)$`)
 
 // secretURLKey matches a key whose URL is the secret itself, as a webhook's is: SLACK_WEBHOOK_URL,
 // WEBHOOK_SECRET_URL. A token in the path of such a URL has no label to find it by.
@@ -89,8 +90,9 @@ var (
 )
 
 // maskedValue matches a value something upstream has masked already: [REDACTED], ****, and a few
-// words in angle brackets (<unset>). Any other word in them may be a password.
-var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+// words in angle brackets (<unset>), with escaped line ends after it, as a masked key file in JSON
+// has them ([REDACTED]\n). Any other word in them may be a password.
+var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)(?:(?:\\r)?\\n)*$`)
 
 // envNameList matches a value that is the names of other envs, each of words and an underscore at
 // least (OTHER_ENV_NAME, NEXT_ONE), under a key that says its value is such a list, of the shapes
@@ -137,7 +139,8 @@ func isFreeTextEnv(name string) bool {
 	case "BITRISE_GIT_MESSAGE", "BITRISE_GIT_COMMIT_MESSAGES",
 		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
 		"RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
-		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName:
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName,
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION":
 		return true
 	default:
 		return freeTextKeySuffix.MatchString(name)
@@ -435,7 +438,8 @@ func isPlainEnv(name, value string) bool {
 		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
 		"RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
 		"SSH_AUTH_SOCK", "DESKTOP_SESSION", "GDMSESSION", "PWD", "OLDPWD",
-		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName:
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName,
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION":
 		return true
 	default:
 		return exemptKeySuffix.MatchString(camelBoundary.ReplaceAllString(name, "${1}_${2}"))
