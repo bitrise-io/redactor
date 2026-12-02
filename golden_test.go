@@ -315,7 +315,7 @@ func goldenEnvNameListKey(key string) bool {
 func anyKey(string) bool { return true }
 
 // goldenFreeTextKey is a key of an env of free text: a commit message, release notes, and the others
-// 1.0.2 lists, or a key that ends in CACHE_KEY or VERSION_KEY as a word.
+// 1.1.0 lists, or a key that ends in CACHE_KEY or VERSION_KEY as a word.
 func goldenFreeTextKey(key string) bool {
 	if strings.HasPrefix(key, "BITRISE_CACHE_HIT__") {
 		return false
@@ -552,7 +552,7 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 	{"a token prefix inside a compilation cache key of Xcode", nil, matchAfter(
 		regexp.MustCompile(`(?:[0-9]~[A-Za-z0-9_-]{0,125}|[0-9]\\~[A-Za-z0-9_-]{0,124})[A-Za-z0-9]$`),
 		regexp.MustCompile(`^(?:hf_|gh[pousr]_|github_pat_|gl[a-z]+-|npm_|bitpat_)[A-Za-z0-9_.-]+`))},
-	// The fixes of 1.0.2, for what the migrations of its consumers found.
+	// The fixes of 1.1.0, for what the migrations of its consumers found.
 	{"the value of a cache hit env, whose key no name rule judges", func(key string) bool { return strings.HasPrefix(key, "BITRISE_CACHE_HIT__") },
 		func(in string, start int) int { return len(in) - start }},
 	{"names of envs, two or more, under a key that ends in ENV_KEYS or DOTENV_KEYS", goldenDotenvKey, matchAfter(regexp.MustCompile(`^\s*$`),

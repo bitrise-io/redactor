@@ -228,7 +228,7 @@ fixes, each an entry of `keptByDesign` or `goldenExceptions`:
 - absolute paths: the rest after a dot directory, a file name up to its extension;
 - git objects and repository names in forge URLs, and before `.git`;
 - a path to a file after `Authorization`, and a token prefix inside an Xcode compilation cache key;
-- 1.0.2: the value of a cache hit env, lists of env names under `ENV_KEYS` and `DOTENV_KEYS`, an
+- 1.1.0: the value of a cache hit env, lists of env names under `ENV_KEYS` and `DOTENV_KEYS`, an
   Authorization value that runs into prose in an env of free text, a Gradle task path or a Bazel
   label after a label in it, the path inside a framework, and a reference to an env as a URL's
   password.
