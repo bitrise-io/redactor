@@ -166,13 +166,14 @@ const envVarName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`
 // reference.
 var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$`)
 
-// userInfoRef matches the password of a URL's user info that is only a reference to an env, with the
+// userInfoRef matches the password of a URL's user info that is only a reference to an env or a mask
+// ([REDACTED], ****), with the
 // host and the path after it and, after a quote glued to them, text without a digit, all without a
 // query (${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label at the end of the user name
 // (x-access-token:) finds it. userInfoBefore matches what stands before such a label: :// and the
 // rest of the user name.
 var (
-	userInfoRef = regexp.MustCompile(`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?` +
+	userInfoRef = regexp.MustCompile(`^(?:\$(?:` + envVarName + `|\{` + envVarName + `\})|\[REDACTED\]|\*{3,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?` +
 		`(?:/[^\s"'?#&=]*)?(?:["'][^\n0-9?#&=]*)?$`)
 	userInfoBefore = regexp.MustCompile(`://[^\s/?#@:]*$`)
 )

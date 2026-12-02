@@ -4755,6 +4755,19 @@ func Test_Redact_AShellVariableAsURLCredentials(t *testing.T) {
 		assert.NotContains(t, s.Redact(line), "@example.com", line)
 	}
 
+	// A masked password there is left too, but not one with more glued to it or a query after it.
+	masked := "git clone https://x-access-token:[REDACTED]@github.com/acme/app.git"
+	assert.Equal(t, masked, s.Redact(masked))
+
+	for _, line := range []string{
+		"git clone https://x-access-token:[REDACTED]x@github.com/acme/app.git",
+		"curl https://x-access-token:****@api.example.com/x?token=abc123def456",
+	} {
+		got := s.Redact(line)
+		assert.NotContains(t, got, "[REDACTED]x", line)
+		assert.NotContains(t, got, "abc123def456", line)
+	}
+
 	// A literal secret in the query after the reference is still found.
 	queried := s.Redact("curl https://x-access-token:${GITHUB_TOKEN}@api.example.com/resource?token=abc123def456")
 	assert.NotContains(t, queried, "abc123def456")
