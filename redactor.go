@@ -212,6 +212,9 @@ type Signature struct {
 	// `$1[REDACTED]`, and against the whole match otherwise. It is how a label rule says that `true`
 	// or `--verbose` after its label is no secret. Not for name rules.
 	Skip string `yaml:"skip,omitempty"`
+	// Skips is Skip as a list of named entries, each with examples of what it leaves: a match is left
+	// when any entry matches it. A signature has Skip or Skips, not both.
+	Skips []SkipEntry `yaml:"skips,omitempty"`
 	// SkipSets names sets of the config whose regexps are further values to leave alone, matched
 	// against the same text as Skip.
 	SkipSets []string `yaml:"skipSets,omitempty"`
@@ -236,6 +239,14 @@ type Signature struct {
 	// oneWord is set on the copies of the rules that are not precise that an env of free text goes
 	// through: a match whose value runs into prose (runsIntoProse) is left there.
 	oneWord bool
+}
+
+// SkipEntry is one regexp of a signature's Skips: what it is for, the regexp, matched as Skip is, and
+// lines it leaves alone, which the tests of the bundled config check.
+type SkipEntry struct {
+	Name     string   `yaml:"name"`
+	Regex    string   `yaml:"regex"`
+	Examples []string `yaml:"examples,omitempty"`
 }
 
 // Redactor is a config-bound factory for Sessions. It holds no secret values and performs no redaction

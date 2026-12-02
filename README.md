@@ -340,6 +340,9 @@ A signature may also have:
   number, another option). `skipSets` at the top of the config names shared lists, each entry matched
   at the start of a value. The bundled entries all end in `$`: an entry that says only how a value
   starts keeps whatever follows it.
+- `skips`: `skip` as a list of named entries, `{name, regex, examples}`; a match is left when any entry
+  matches it. The tests of the bundled config check that each entry leaves its examples and no other
+  entry does. A signature has `skip` or `skips`, not both.
 - `${value:name}` in `regex`: a fragment from `values` at the top of the config (`bounded`,
   `shellWord`, `argument`, `toEndOfLine`, `envSuffix`), put in as `(?:…)` before compiling. A
   fragment may not have a capturing group, match the empty string or refer to another value.
@@ -348,7 +351,8 @@ A signature may also have:
 
 A config is checked when loaded, and one built in code by `New`: an unknown field or `part`, a
 `regex` that is missing or matches the empty string, no signatures, a `replace` that puts the match
-back, a condition on a `name` rule, and a skip that matches any value are errors (the
+back, a condition on a `name` rule, a skip or a `skips` entry that matches any value, both `skip`
+and `skips`, and `precise` on a rule that is not `contents` are errors (the
 `Test_LoadConfigYAML_Rejects…` tests). `New` with a nil config, or one built in code with no
 signatures, masks declared secrets only, so check the loader's error and never pass its config on
 unchecked.

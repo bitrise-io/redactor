@@ -124,10 +124,16 @@ func refFollows(sig *Signature, s string, start int) bool {
 	return sig.Before == "" || refCompile("(?:"+sig.Before+")$").MatchString(s[max(0, start-128):start])
 }
 
-// refSkips is the signature's Skip and SkipSets, read from their text, one regexp at a time.
+// refSkips is the signature's Skip, Skips and SkipSets, read from their text, one regexp at a time.
 func refSkips(sig *Signature, sets map[string][]string, rest string) bool {
 	if sig.Skip != "" && refCompile(sig.Skip).MatchString(rest) {
 		return true
+	}
+
+	for _, entry := range sig.Skips {
+		if refCompile(entry.Regex).MatchString(rest) {
+			return true
+		}
 	}
 
 	for _, name := range sig.SkipSets {

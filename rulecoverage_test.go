@@ -241,3 +241,57 @@ func TestBundledSkipSetEntriesRunToTheEndOfTheValue(t *testing.T) {
 		}
 	}
 }
+
+// Each entry of a signature's skips leaves its examples, and is the only entry that does: without it
+// they are redacted, without any other one they are still left. The rule still redacts its own
+// examples (signatureExamples), so no entry switches it off.
+func TestEverySkipsEntryLeavesItsExamplesAndNoOtherDoes(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := DefaultConfig()
+	require.NoError(t, err)
+
+	full := mustNew(t, cfg).NewSession(WithKey("coverage"))
+	found := false
+
+	for i, sig := range cfg.Signatures {
+		for j, entry := range sig.Skips {
+			found = true
+
+			t.Run(sig.Name+": "+entry.Name, func(t *testing.T) {
+				t.Parallel()
+
+				require.NotEmpty(t, entry.Examples, "a skips entry of the bundled config needs examples")
+
+				without := func(k int) *Session {
+					sigs := slices.Clone(cfg.Signatures)
+					sigs[i].Skips = slices.Clone(sigs[i].Skips)
+					sigs[i].Skips[k].Regex = neverMatches
+
+					return mustNew(t, &Config{SkipSets: cfg.SkipSets, Values: cfg.Values, Signatures: sigs}).NewSession(WithKey("coverage"))
+				}
+
+				own := without(j)
+
+				for _, example := range entry.Examples {
+					assert.Equal(t, example, full.Redact(example), "the config is to leave this alone")
+					assert.NotEqual(t, example, own.Redact(example), "left without %q too", entry.Name)
+
+					for k, other := range sig.Skips {
+						if k != j {
+							assert.Equal(t, example, without(k).Redact(example), "needs %q too", other.Name)
+						}
+					}
+				}
+			})
+		}
+
+		if len(sig.Skips) > 0 {
+			for _, example := range examplesFor(t, sig.Name) {
+				assert.NotEqual(t, example, full.Redact(example), "%s: its skips leave its own example", sig.Name)
+			}
+		}
+	}
+
+	require.True(t, found, "no signature of the bundled config has skips")
+}

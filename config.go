@@ -330,8 +330,8 @@ func (sig *Signature) compileConditions(skipSets map[string][]string) error {
 	// A signature compiled before may have had conditions it has no more.
 	sig.before, sig.skip, sig.skipSets, sig.labels = nil, nil, nil, nil
 
-	if sig.Part == PartName && (sig.Before != "" || sig.Skip != "" || len(sig.SkipSets) > 0) {
-		return fmt.Errorf("signature %q: a name rule has no before, skip or skipSets", sig.Name)
+	if sig.Part == PartName && (sig.Before != "" || sig.Skip != "" || len(sig.Skips) > 0 || len(sig.SkipSets) > 0) {
+		return fmt.Errorf("signature %q: a name rule has no before, skip, skips or skipSets", sig.Name)
 	}
 
 	if sig.Before != "" {
@@ -347,19 +347,65 @@ func (sig *Signature) compileConditions(skipSets map[string][]string) error {
 		sig.labels = newLabelSearch(sig.CompiledRegex)
 	}
 
-	if sig.Skip != "" {
-		if sig.skip, err = regexp.Compile(sig.Skip); err != nil {
-			return fmt.Errorf("failed to compile skip %s: %w", sig.Skip, err)
-		}
-
-		if skipsAnything(sig.skip) {
-			return fmt.Errorf("signature %q: skip %s matches any value", sig.Name, sig.Skip)
-		}
+	if err = sig.compileSkip(); err != nil {
+		return err
 	}
 
 	sig.skipSets, err = compileSkipSets(sig.Name, sig.SkipSets, skipSets)
 
 	return err
+}
+
+// compileSkip compiles Skip, or Skips, and fails on one that matches any value.
+func (sig *Signature) compileSkip() error {
+	skip, err := sig.skipExpression()
+	if err != nil || skip == "" {
+		return err
+	}
+
+	if sig.skip, err = regexp.Compile(skip); err != nil {
+		return fmt.Errorf("failed to compile skip %s: %w", skip, err)
+	}
+
+	if skipsAnything(sig.skip) {
+		return fmt.Errorf("signature %q: skip %s matches any value", sig.Name, skip)
+	}
+
+	return nil
+}
+
+// skipExpression is the signature's Skip, or its Skips as one regexp, each entry in a group of its
+// own. It fails on both, and on an entry without a name or a regexp, or one that does not compile or
+// matches any value.
+func (sig *Signature) skipExpression() (string, error) {
+	if len(sig.Skips) == 0 {
+		return sig.Skip, nil
+	}
+
+	if sig.Skip != "" {
+		return "", fmt.Errorf("signature %q: has both skip and skips", sig.Name)
+	}
+
+	alternatives := make([]string, 0, len(sig.Skips))
+
+	for _, entry := range sig.Skips {
+		if entry.Name == "" || entry.Regex == "" {
+			return "", fmt.Errorf("signature %q: a skips entry needs a name and a regex", sig.Name)
+		}
+
+		compiled, err := regexp.Compile(entry.Regex)
+		if err != nil {
+			return "", fmt.Errorf("failed to compile skips entry %q %s: %w", entry.Name, entry.Regex, err)
+		}
+
+		if skipsAnything(compiled) {
+			return "", fmt.Errorf("signature %q: skips entry %q matches any value", sig.Name, entry.Name)
+		}
+
+		alternatives = append(alternatives, "(?:"+entry.Regex+")")
+	}
+
+	return strings.Join(alternatives, "|"), nil
 }
 
 // skipsAnything reports whether a regexp for values to leave alone matches the empty string and each
