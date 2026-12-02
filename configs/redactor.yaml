@@ -245,7 +245,7 @@ signatures:
   - part: 'freeform'
     regex: '(?i)((?:password|passwd|passphrase)(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:toEndOfLine}'
     replace: '$1[REDACTED]'
-    before: &notInATaskPath '(?:^|[^:/A-Za-z0-9_.-]|(?:^|[^:A-Za-z0-9_-]):|(?:^|[^:A-Za-z0-9_-])(?:[A-Za-z0-9_-]+:)+|(?:^|[^/A-Za-z0-9_.-])(?:/(?:[A-Za-z0-9_.-]+/)*|(?:[A-Za-z0-9_.-]+/)+)|://(?:[A-Za-z0-9_.-]*/)*)[A-Za-z0-9_.-]*'
+    before: &notInATaskPath '(?:^|[^:/A-Za-z0-9_.-]|(?:^|[^:A-Za-z0-9_-]):|(?:^|[^:A-Za-z0-9_-])(?:[A-Za-z0-9_-]+:)+|(?:^|[^/A-Za-z0-9_.-])(?:/(?:[A-Za-z0-9_.-]+/)*|(?:[A-Za-z0-9_.-]+/)+)|://(?:[^\s/?#]*/(?:[A-Za-z0-9_.-]*/)*)?)[A-Za-z0-9_.-]*'
     skipSets: [placeholder, masked, neighbour, code, code_password, substitution]
     name: 'Inline password'
   - part: 'freeform'
@@ -463,6 +463,7 @@ signatures:
     regex: '\b(?:live|test)_[A-Za-z0-9]{28,}\b'
     skip: '^(?:live|test)_(?:[A-Za-z]+|[a-z0-9]+(?:[A-Z][a-z]{2,}){3,}[A-Za-z0-9]*)$'
     name: 'Chargebee API key'
+    precise: true
 
 # Passwords given to a command or held in a connection string.
   - part: 'contents'
@@ -673,6 +674,7 @@ signatures:
           - 'git clone https://user:[REDACTED]@github.com/acme/app.git'
           - 'pip install --index-url https://ci:****@pypi.example.com/simple app'
     name: 'Username and password in URI'
+    precise: true
   - part: 'contents'
     regex: '(?i)(username|user)=?([^$<]{1})([^\s\\\";]{1,})(;|,|:)?(password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*)(?:[;,:]?(?:password|pwd|passwd)=(?:"[^"]*"|''[^'']*''|[^\s;]*))*'
     name: 'Username and password in file'

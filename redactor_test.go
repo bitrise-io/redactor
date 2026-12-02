@@ -4720,6 +4720,9 @@ func Test_Redact_GradleTaskPathsAndBazelLabels(t *testing.T) {
 		"options = {:password => 'hunter2'}":                     "options = {:password => " + s.Placeholder("hunter2") + "}",
 		"config/secret: hunter2":                                 "config/secret: " + s.Placeholder("hunter2"),
 		"https://ci.example.com/api/token=abc123":                "https://ci.example.com/api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com:8443//api/token=abc123":          "https://ci.example.com:8443//api/token=" + s.Placeholder("abc123"),
+		"https://ci:pw@ci.example.com:8443//api/token=abc123":    "https://" + s.Placeholder("ci:pw") + "@ci.example.com:8443//api/token=" + s.Placeholder("abc123"),
+		"https://[::1]:8443//api/token=abc123":                   "https://[::1]:8443//api/token=" + s.Placeholder("abc123"),
 		"https://ci.example.com//api/token=abc123":               "https://ci.example.com//api/token=" + s.Placeholder("abc123"),
 		"https://ci.example.com/api//x_token=abc123":             "https://ci.example.com/api//x_token=" + s.Placeholder("abc123"),
 		"./gradlew :app:test --client-secret=abc123":             "./gradlew :app:test --client-secret=" + s.Placeholder("abc123"),
@@ -4869,4 +4872,23 @@ func Test_Redact_MaskedMarkersAreLeftAlone(t *testing.T) {
 
 	assert.Equal(t, `[REDACTED]\n`, s.RedactKeyValue("PRIVATE_KEY", `[REDACTED]\n`))
 	assert.Equal(t, s.Placeholder("[REDACTED]x"), s.RedactKeyValue("PRIVATE_KEY", "[REDACTED]x"))
+}
+
+// In an env of free text, a Chargebee key or a URL's user name and password in base64 is still found:
+// both rules are precise.
+func Test_RedactKeyValue_FreeTextEnvsFindPreciseShapesInBase64(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, secret := range []string{"chargebee: live_" + strings.Repeat("aB3dE6gH", 4), "postgres://ci:pw9xT@db.example.com/app"} {
+		encoded := base64.StdEncoding.EncodeToString([]byte(secret))
+		got := s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", "creds "+encoded)
+		assert.Equal(t, "creds "+s.Placeholder(encoded), got, secret)
+	}
+
+	// The words of a commit message that start like such a key are left.
+	for _, value := range []string{"fix test_parseConfigurationFilesCorrectly", "drop live_previewEnabledForAllUsersNow"} {
+		assert.Equal(t, value, s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", value))
+	}
 }

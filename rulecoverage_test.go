@@ -2,6 +2,7 @@
 package redactor
 
 import (
+	"encoding/base64"
 	"maps"
 	"regexp/syntax"
 	"slices"
@@ -294,4 +295,31 @@ func TestEverySkipsEntryLeavesItsExamplesAndNoOtherDoes(t *testing.T) {
 	}
 
 	require.True(t, found, "no signature of the bundled config has skips")
+}
+
+// In an env of free text only the precise rules look into base64, so the example of each precise rule
+// is still redacted there when it is base64 encoded, as it is under any other key.
+func TestFreeTextEnvsRedactThePreciseRulesInBase64(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := DefaultConfig()
+	require.NoError(t, err)
+
+	s := mustNew(t, cfg).NewSession(WithKey("coverage"))
+
+	for _, sig := range cfg.Signatures {
+		if !sig.Precise {
+			continue
+		}
+
+		for _, example := range examplesFor(t, sig.Name) {
+			encoded := base64.StdEncoding.EncodeToString([]byte("creds " + example))
+			if !s.r.isBase64Secret(encoded, s.placeholders, scopeLine) {
+				continue // nothing finds it in base64 under any key
+			}
+
+			got := s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", "notes "+encoded+" end")
+			assert.NotContains(t, got, encoded, "%s: %q", sig.Name, example)
+		}
+	}
 }
