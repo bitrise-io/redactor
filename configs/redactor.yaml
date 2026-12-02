@@ -129,7 +129,8 @@ values:
 signatures:
 # `replace` is what a match is replaced with; `[REDACTED]` in it stands for the placeholder. Without it
 # the whole match becomes the placeholder. `precise: true` marks a rule that knows a secret by a shape
-# of its own, not by a label: only these apply to envs of free text, such as a commit message.
+# of its own, not by a label. In an env of free text, such as a commit message, any other rule takes a
+# value of one word only, and only the precise ones are looked for in base64.
   - part: 'contents'
     # A JWT's header and payload are base64 of JSON objects, which start with `{"`: eyJ. With a space,
     # a tab, a CR or an LF after the `{` they start with eyA, ewk, ew0 or ewo, and the fourth character

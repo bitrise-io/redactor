@@ -44,6 +44,9 @@ const (
 	refLine     = "line"
 	refContents = "contents"
 	refPrecise  = "precise"
+	// refFreeTextScope is every contents signature, of which those that are not precise leave a
+	// value that runs into prose.
+	refFreeTextScope = "freetext"
 )
 
 func refApplies(sig *Signature, to string) bool {
@@ -52,6 +55,8 @@ func refApplies(sig *Signature, to string) bool {
 		return sig.Part == PartContents || sig.Part == PartFreeform
 	case refPrecise:
 		return sig.Part == PartContents && sig.Precise
+	case refFreeTextScope:
+		return sig.Part == PartContents
 	}
 
 	return sig.Part == PartContents
@@ -646,6 +651,10 @@ func refReplaceOne(sig *Signature, re *regexp.Regexp, sets map[string][]string, 
 		return found
 	}
 
+	if sig.oneWord && runsIntoProse(refStandsFor(sig, re, found)) {
+		return found
+	}
+
 	if sig.Replace == "" {
 		return p.of(refUnquote(found))
 	}
@@ -820,7 +829,7 @@ func (s *Session) refKeyValue(key, value string) string {
 // env of free text, every contents one for any other.
 func refExemptScope(key string) string {
 	if refFreeText.MatchString(key) && !strings.HasPrefix(key, "BITRISE_CACHE_HIT__") {
-		return refPrecise
+		return refFreeTextScope
 	}
 
 	return refContents
@@ -874,6 +883,12 @@ func (r *Redactor) refSteps(to string, p placeholders, last func(string) []refEd
 
 	for i := range r.config.Signatures {
 		if sig := &r.config.Signatures[i]; refApplies(sig, to) {
+			if to == refFreeTextScope {
+				oneWord := *sig
+				oneWord.oneWord = !sig.Precise
+				sig = &oneWord
+			}
+
 			steps = append(steps, func(str string) []refEdit {
 				return refReplacements(sig, r.refRegexp(sig), r.config.SkipSets, str, p)
 			})
@@ -881,7 +896,7 @@ func (r *Redactor) refSteps(to string, p placeholders, last func(string) []refEd
 	}
 
 	base64 := refLine
-	if to == refPrecise {
+	if to == refFreeTextScope {
 		base64 = refPrecise
 	}
 
@@ -1344,8 +1359,9 @@ func TestEntryKeysCoverExemptAndCommandEnvs(t *testing.T) {
 		require.Equal(t, exempt, session.RedactKeyValue(key, line) == line, key)
 	}
 
-	// Only the label rules, which an exempt env goes through and one of free text does not, take it.
-	const labelled = "token=hunter2"
+	// Only a label rule whose value runs into prose, which an exempt env takes and one of free text
+	// leaves, takes it.
+	const labelled = "Authorization: set it up"
 
 	for i, freeText := range []bool{true, false, false, false} {
 		key := entryKeys[i]

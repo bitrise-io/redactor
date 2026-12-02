@@ -125,8 +125,8 @@ func isEnvNameList(key, value string) bool {
 var freeTextKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:cache|version)_key$`)
 
 // isFreeTextEnv reports whether an env holds prose or other free text, a commit message or release
-// notes, where a label is a word of a sentence (set the Authorization: Bearer <token>). Only the
-// declared secrets and the precise signatures apply to it.
+// notes, where what follows a label may be the rest of a sentence (set the Authorization: Bearer
+// <token>. Then …). A rule that is not precise takes a value of one word only in it.
 func isFreeTextEnv(name string) bool {
 	// A cache hit env goes through the contents signatures, whatever its key ends in.
 	if strings.HasPrefix(name, cacheHitKeyPrefix) {
@@ -216,8 +216,9 @@ type Signature struct {
 	// against the same text as Skip.
 	SkipSets []string `yaml:"skipSets,omitempty"`
 	// Precise marks a contents signature that knows a secret by a shape of its own (a provider's
-	// prefix, a JWT, a key block) and not by a label or a guess. Only these apply to the envs that hold
-	// prose (isFreeTextEnv), where a label is a word of a sentence.
+	// prefix, a JWT, a key block) and not by a label or a guess. In the envs that hold prose
+	// (isFreeTextEnv), any other one takes a value of one word only, and only these are looked for in
+	// base64.
 	Precise bool `yaml:"precise,omitempty"`
 
 	before   *regexp.Regexp
@@ -232,12 +233,18 @@ type Signature struct {
 	match *matchPath
 	// toEndOfLine is set when Regex takes a ${value:toEndOfLine}.
 	toEndOfLine bool
+	// oneWord is set on the copies of the rules that are not precise that an env of free text goes
+	// through: a match whose value runs into prose (runsIntoProse) is left there.
+	oneWord bool
 }
 
 // Redactor is a config-bound factory for Sessions. It holds no secret values and performs no redaction
 // itself; call NewSession to redact.
 type Redactor struct {
 	config *Config
+	// freeText is the contents signatures an env of free text goes through, those that are not
+	// precise marked oneWord.
+	freeText []Signature
 	// key is the placeholder key of the sessions that are not given one: random, so that their
 	// placeholders can't be compared with any other process's.
 	key []byte
@@ -273,7 +280,43 @@ func New(config *Config) (*Redactor, error) {
 		return nil, fmt.Errorf("redactor: %w", err)
 	}
 
-	return &Redactor{config: config, key: key}, nil
+	return &Redactor{config: config, freeText: freeTextSignatures(config.Signatures), key: key}, nil
+}
+
+// freeTextSignatures is the contents signatures, those that are not precise marked oneWord.
+func freeTextSignatures(signatures []Signature) []Signature {
+	var out []Signature
+
+	for _, sig := range signatures {
+		if sig.Part == PartContents {
+			sig.oneWord = !sig.Precise
+			out = append(out, sig)
+		}
+	}
+
+	return out
+}
+
+// schemeWord matches the scheme of an Authorization credential and the space after it, which make
+// one word with the credential.
+var schemeWord = regexp.MustCompile(`^(?i:bearer|basic|token|negotiate|ntlm)(?:\\?\s)+`)
+
+// proseWord matches a word of a sentence, or one in angle brackets that stands for a value, with
+// punctuation after it: token., <token>.
+var proseWord = regexp.MustCompile(`^(?:<[A-Za-z_ -]+>|[A-Z]?[a-z]+|[A-Z]+)[.,;:!?)]*$`)
+
+// runsIntoProse reports whether the value a label rule would replace in free text is more than one
+// word, a scheme and its credential counted as one, or is a scheme and a word of a sentence
+// (Authorization: Bearer <token>. in a commit message).
+func runsIntoProse(value string) bool {
+	if scheme := schemeWord.FindString(value); scheme != "" {
+		value = value[len(scheme):]
+		if proseWord.MatchString(value) {
+			return true
+		}
+	}
+
+	return strings.ContainsAny(value, " \t\r\n")
 }
 
 // ExtractSecretValues returns the secret values of the environment of a Bitrise build: the values of
@@ -379,13 +422,20 @@ const (
 	scopeContents scope = iota
 	// scopeLine is every contents and every freeform signature, for a line.
 	scopeLine
-	// scopePrecise is the precise contents signatures, for the value of an env of free text.
+	// scopePrecise is the precise contents signatures, for base64 in the value of an env of free text.
 	scopePrecise
+	// scopeFreeText is the contents signatures, for the value of an env of free text, where those
+	// that are not precise take one word (Redactor.freeText).
+	scopeFreeText
 )
 
 func (sig *Signature) in(sc scope) bool {
 	if sc == scopePrecise {
 		return sig.Part == PartContents && sig.Precise
+	}
+
+	if sc == scopeFreeText {
+		return sig.Part == PartContents
 	}
 
 	return sig.Part == PartContents || sig.Part == PartFreeform && sc == scopeLine
@@ -439,8 +489,13 @@ func (r *Redactor) redactSignatures(s string, p placeholders, sc scope, t *track
 	l := newLine(s)
 	defer l.release()
 
-	for i := range r.config.Signatures {
-		sig := &r.config.Signatures[i]
+	signatures := r.config.Signatures
+	if sc == scopeFreeText {
+		signatures = r.freeText
+	}
+
+	for i := range signatures {
+		sig := &signatures[i]
 		if !sig.in(sc) {
 			continue
 		}

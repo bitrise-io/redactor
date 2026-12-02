@@ -4578,9 +4578,10 @@ func Test_RedactKeyValue_DotenvKeysListEnvNames(t *testing.T) {
 	}
 }
 
-// Commit messages, release notes and the other envs of free text lose their declared secrets and
-// what the precise rules find, a provider's token, a JWT, URL credentials, also in base64. A label in
-// them is a word of a sentence: no label rule and no random look applies.
+// Commit messages, release notes and the other envs of free text lose their declared secrets, what
+// the precise rules find, a provider's token, a JWT, URL credentials, also in base64, and a value
+// after a label when it is one word. A value that runs into the prose after it (Authorization: Bearer
+// <token>. Then …), or a scheme with a word of a sentence, is left, and nothing looks random there.
 func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
 	t.Parallel()
 
@@ -4604,22 +4605,28 @@ func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
 	} {
 		for value, want := range map[string]string{
 			"fix: drop " + githubToken + " from the config": "fix: drop " + s.Placeholder(githubToken) + " from the config",
-			"rotate " + awsKey:                            "rotate " + s.Placeholder(awsKey),
-			"revert the test token " + exampleJWT:         "revert the test token " + s.Placeholder(exampleJWT),
-			"clone https://ci:pw123@example.com/repo.git": "clone https://" + s.Placeholder("ci:pw123") + "@example.com/repo.git",
-			"notes " + encoded + " end":                   "notes " + s.Placeholder(encoded) + " end",
-			"the password is hunter2, rotate it":          "the password is " + s.Placeholder("hunter2") + ", rotate it",
+			"rotate " + awsKey:                                      "rotate " + s.Placeholder(awsKey),
+			"revert the test token " + exampleJWT:                   "revert the test token " + s.Placeholder(exampleJWT),
+			"clone https://ci:pw123@example.com/repo.git":           "clone https://" + s.Placeholder("ci:pw123") + "@example.com/repo.git",
+			"notes " + encoded + " end":                             "notes " + s.Placeholder(encoded) + " end",
+			"the password is hunter2, rotate it":                    "the password is " + s.Placeholder("hunter2") + ", rotate it",
+			"token: abc123def456":                                   "token: " + s.Placeholder("abc123def456"),
+			"fix: password=abc123 in the test config":               "fix: password=" + s.Placeholder("abc123") + " in the test config",
+			"docs: run with --api-key abc123def456 or api_key=abc1": "docs: run with --api-key " + s.Placeholder("abc123def456") + " or api_key=" + s.Placeholder("abc1"),
+			"ci: docker login -u ci -p s3cr3t registry.example.com": "ci: docker login -u ci -p " + s.Placeholder("s3cr3t") + " registry.example.com",
+			"Authorization: Bearer abc123def456 then it works":      "Authorization: " + s.Placeholder("Bearer abc123def456") + " then it works",
+			// Accepted: a word after a label in prose is taken for its value.
+			"Pass --correlation-key abc to link the runs": "Pass --correlation-key " + s.Placeholder("abc") + " to link the runs",
 		} {
 			assert.Equal(t, want, s.RedactKeyValue(key, value), key)
 		}
 
 		for _, value := range []string{
 			"Docs: set the Authorization: Bearer <token>. Then run it.",
-			"Pass --correlation-key abc to link the runs",
-			"token: abc123def456",
-			"fix: token: handle expiry",
-			"docs: run with --api-key abc123def456 or api_key=abc1",
-			"The password: field was not cleared after logout.",
+			"Docs: send the Authorization: Bearer token. Then retry.",
+			"Authorization: OAuth flow set up for the staging app",
+			"Authorization: set it up in the settings",
+			`fix: the password: "my old pass" was kept`,
 			"password is required",
 			"revert " + commit,
 			"seed " + random,
@@ -4628,9 +4635,11 @@ func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
 		}
 	}
 
-	// The same prose under an env that holds no free text is judged by the label rules.
-	assert.Equal(t, "token: "+s.Placeholder("abc123def456"), s.RedactKeyValue("BUILD_NOTES", "token: abc123def456"))
-	assert.Equal(t, "token: "+s.Placeholder("abc123def456"), s.RedactKeyValue("PWD", "token: abc123def456"))
+	// The same prose under an env that holds no free text is judged by the label rules in full.
+	for _, key := range []string{"BUILD_NOTES", "PWD"} {
+		assert.Equal(t, "Docs: set the Authorization: "+s.Placeholder("Bearer <token>.")+" Then run it.",
+			s.RedactKeyValue(key, "Docs: set the Authorization: Bearer <token>. Then run it."), key)
+	}
 }
 
 // In the list of the files a pull request changed, the path inside a framework, after its name and

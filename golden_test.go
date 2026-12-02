@@ -557,9 +557,10 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 		func(in string, start int) int { return len(in) - start }},
 	{"names of envs, two or more, under a key that ends in ENV_KEYS or DOTENV_KEYS", goldenDotenvKey, matchAfter(regexp.MustCompile(`^\s*$`),
 		regexp.MustCompile(`^[A-Z]+[0-9]*(?:_[A-Z0-9]+)*(?:,\s*[A-Z]+[0-9]*(?:_[A-Z0-9]+)*)+\s*$`))},
-	{"a word after a label in an env of free text", goldenFreeTextKey, matchAfter(
-		regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret|tokens?|credentials?|key|authorization|account[-_]?id|_pat)(?:[-_.]?[a-z0-9]+)*["']?[ \t]*(?:=>|[:=])?[ \t]*$`),
-		regexp.MustCompile(`^((?i:(?:bearer|basic)[ \t]+)?\S+)`))},
+	// A label rule there takes a value of one word only; the Authorization header's scheme and
+	// credential are two, and what follows them in a sentence more.
+	{"an Authorization value that runs into prose in an env of free text", goldenFreeTextKey, matchAfter(
+		regexp.MustCompile(`(?i)authorization["']?[ \t]*(?:=>|[:=])[ \t]*$`), regexp.MustCompile(`^([^\n]*)`))},
 	{"the rest of a Gradle task path or a Bazel label after a label in it", nil, matchAfter(
 		regexp.MustCompile(`(?:(?:^|[\s"'=(\[,]):(?:[A-Za-z0-9_-]+:)+|//(?:[A-Za-z0-9_.-]+/)*)[A-Za-z0-9_.-]*(?i:passw(?:or)?d|passphrase|secret|tokens?|credentials?):$`),
 		regexp.MustCompile(`^([^\n]*)`))},

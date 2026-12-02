@@ -68,7 +68,7 @@ Three redaction methods, one per shape of input. Loop them over maps and slices 
 
 | You have… | Use | What it does |
 | --- | --- | --- |
-| An **env key + value** | `RedactKeyValue(key, value)` | Declared secrets, then a `name` signature on the key (replaces the whole value), or else every `contents` signature on the value, base64, and what still looks random. Envs that hold a command (`SUDO_COMMAND`, `content`, `*_COMMAND`, `*_CMD`, `*_SCRIPT`) are redacted as a line instead, unless the key also has a secret-like name. Envs of free text (commit messages, release notes) lose only declared secrets and what a `precise` signature finds. |
+| An **env key + value** | `RedactKeyValue(key, value)` | Declared secrets, then a `name` signature on the key (replaces the whole value), or else every `contents` signature on the value, base64, and what still looks random. Envs that hold a command (`SUDO_COMMAND`, `content`, `*_COMMAND`, `*_CMD`, `*_SCRIPT`) are redacted as a line instead, unless the key also has a secret-like name. Envs of free text (commit messages, release notes) are judged as exempt ones, but a label rule there takes a value of one word only. |
 | A **free-form string** (log or command line) | `Redact(s)` | Every matching `contents` and `freeform` signature, plus base64, so several secrets on one line are each redacted. Not env-keyed. |
 | A **string signatures would mangle** | `RedactBySecretValues(s)` | Masks only the declared secret values; never touches anything else. |
 | A **known secret value** | `Placeholder(secret)` | The placeholder the session's methods replace that value with. |
@@ -169,9 +169,12 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
   keys ending like `cache_key`, `public_key`, `restore_keys`.
 - **Envs of free text** (`isFreeTextEnv`): commit messages and release notes (`BITRISE_GIT_MESSAGE`,
   `GIT_CLONE_COMMIT_MESSAGE_BODY`, `RELEASE_NOTES`), `ITERM_PROFILE`, `BITRISE_JIRA_ACCOUNT_ID`, the
-  secret filtering settings and keys ending in `cache_key` or `version_key`. A label in them is a word
-  of a sentence (`set the Authorization: Bearer <token>`), so only declared secrets and the `precise`
-  signatures (provider tokens, JWTs, key blocks, URL credentials), also in base64, apply.
+  secret filtering settings and keys ending in `cache_key` or `version_key`. Declared secrets and the
+  `contents` signatures apply, but a label rule takes a value of one word only: a value that runs
+  into the sentence after it (`set the Authorization: Bearer <token>. Then …`, a quoted phrase), or a
+  scheme with a word of a sentence (`Bearer token.`), is left. `token: abc123` and
+  `Authorization: Bearer abc123…` are still redacted. Base64 is looked into for what the `precise`
+  signatures (provider tokens, JWTs, key blocks, URL credentials) find; nothing looks random there.
 
 ### Placeholders already in the input
 
@@ -225,9 +228,10 @@ fixes, each an entry of `keptByDesign` or `goldenExceptions`:
 - absolute paths: the rest after a dot directory, a file name up to its extension;
 - git objects and repository names in forge URLs, and before `.git`;
 - a path to a file after `Authorization`, and a token prefix inside an Xcode compilation cache key;
-- 1.0.2: the value of a cache hit env, lists of env names under `ENV_KEYS` and `DOTENV_KEYS`, a word
-  after a label in an env of free text, a Gradle task path or a Bazel label after a label in it, the
-  path inside a framework, and a reference to an env as a URL's password.
+- 1.0.2: the value of a cache hit env, lists of env names under `ENV_KEYS` and `DOTENV_KEYS`, an
+  Authorization value that runs into prose in an env of free text, a Gradle task path or a Bazel
+  label after a label in it, the path inside a framework, and a reference to an env as a URL's
+  password.
 
 ### Known gaps
 
@@ -242,8 +246,8 @@ fixes, each an entry of `keptByDesign` or `goldenExceptions`:
   option that takes no value (`--token --pin=hunter2`) is kept; one with `,`, `;` or `&` in it loses
   only its start.
 - A label with a suffix that names no environment, region or version (`API_KEY_LIVE=…`) in a log line.
-- In an env of free text, a secret after a label (`token: abc123`, `docker login -p hunter2`) and
-  one with a shape no `precise` signature has. Declare it.
+- In an env of free text, a secret of more than one word after a label (`password: "my pass phrase"`)
+  or after an Authorization scheme with more after it on its line. Declare it.
 - A password or a secret label in a Gradle task path after a module that starts with `:`
   (`:app:password=hunter2`) or in a Bazel label (`//pkg/secret=hunter2`).
 - A webhook URL in a log line or under a key that says nothing, unless a signature knows its shape
@@ -330,7 +334,8 @@ A signature may also have:
   `api`, `signing`, …). After a rejected match the search goes on where its label (the first group)
   ends, so a label in its value is still found. Its `regex` may not begin with `^`, `\b` or `\B`.
 - `precise`: true for a `contents` rule that knows a secret by a shape of its own (a provider's
-  prefix, a JWT, a key block) and not by a label: only these apply to envs of free text.
+  prefix, a JWT, a key block) and not by a label. In an env of free text any other rule takes a value
+  of one word only, and only precise rules are looked for in base64.
 - `skip`, `skipSets`: regexps for values to leave alone though the rule matches (`true`, a small
   number, another option). `skipSets` at the top of the config names shared lists, each entry matched
   at the start of a value. The bundled entries all end in `$`: an entry that says only how a value

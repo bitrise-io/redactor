@@ -999,13 +999,9 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 		return found, 0, 0, false
 	}
 
-	var start, end int
-
-	var ok bool
-	if whole {
-		start, end, ok = sig.replaced(found, m)
-	} else {
-		start, end, ok = sig.standsFor(found)
+	start, end, ok := sig.replacedPart(found, m, whole)
+	if sig.oneWord && runsIntoProse(found[start:end]) {
+		return found, 0, 0, false
 	}
 
 	replace := p.of(unquote(found[start:end]))
@@ -1014,6 +1010,16 @@ func (sig *Signature) replaceFound(found string, p placeholders) (string, int, i
 	}
 
 	return sig.CompiledRegex.ReplaceAllString(found, strings.Replace(sig.Replace, "[REDACTED]", replace, 1)), start, end, !ok
+}
+
+// replacedPart is where in found the part is that the placeholder takes the place of: from its groups
+// m when the regexp matches all of found on its own (whole), else as standsFor tells it.
+func (sig *Signature) replacedPart(found string, m []int, whole bool) (int, int, bool) {
+	if whole {
+		return sig.replaced(found, m)
+	}
+
+	return sig.standsFor(found)
 }
 
 // leavesInOnePass reports whether the match m of s, with its groups, is to be left as it is.
@@ -1032,6 +1038,10 @@ func (sig *Signature) leavesInOnePass(s string, m []int) bool {
 			return true
 		}
 	} else if sig.skips(found) {
+		return true
+	}
+
+	if start, end, _ := sig.replaced(s, m); sig.oneWord && runsIntoProse(s[start:end]) {
 		return true
 	}
 
