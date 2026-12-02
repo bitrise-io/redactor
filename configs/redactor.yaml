@@ -225,14 +225,15 @@ signatures:
 #
 # A word of a Gradle task path after a module (`:feature:secret:test`) or of a Bazel label
 # (`//feature/password:lib`, `@repo//auth/token:lib`) is no label for a password, a secret, a token
-# or a credential (notInATaskPath): what stands before it is not a `:` with a module before it that
+# or a credential (notInATaskPath), also with more of its module glued to it (`:feature:client-secret:`,
+# `//tools/api_token:`): what stands before the module is not a `:` with a module before it that
 # starts with a `:`, nor a `/` of a label that starts with `//`. A path that starts otherwise
 # (`app:password=`, `config/secret:`), a URL (`https://host/api/token=`) and a Ruby symbol
 # (`:password =>`) keep their label.
   - part: 'freeform'
     regex: '(?i)((?:password|passwd|passphrase)(?:${value:envSuffix}){0,3}(?:\\*["''])?[ \t]*(?:=>|==|[:?+]=|[:=])[ \t]*)${value:toEndOfLine}'
     replace: '$1[REDACTED]'
-    before: &notInATaskPath '^|[^:/]|(?:^|[^:A-Za-z0-9_-]):|(?:^|[^:A-Za-z0-9_-])(?:[A-Za-z0-9_-]+:)+|(?:^|[^/A-Za-z0-9_.-])(?:/(?:[A-Za-z0-9_.-]+/)*|(?:[A-Za-z0-9_.-]+/)+)|://(?:[A-Za-z0-9_.-]+/)*'
+    before: &notInATaskPath '(?:^|[^:/A-Za-z0-9_.-]|(?:^|[^:A-Za-z0-9_-]):|(?:^|[^:A-Za-z0-9_-])(?:[A-Za-z0-9_-]+:)+|(?:^|[^/A-Za-z0-9_.-])(?:/(?:[A-Za-z0-9_.-]+/)*|(?:[A-Za-z0-9_.-]+/)+)|://(?:[A-Za-z0-9_.-]*/)*)[A-Za-z0-9_.-]*'
     skipSets: [placeholder, masked, neighbour, code, code_password, substitution]
     name: 'Inline password'
   - part: 'freeform'

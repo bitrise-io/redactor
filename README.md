@@ -140,8 +140,8 @@ files under [Where the exact behaviour lives](#where-the-exact-behaviour-lives).
   that names a setting is no secret (`token_type`, `TOKEN_URL`, `AUTH_TYPE`, `PASSWORD_FILE`).
 - **Source code** that compilers quote (`token: token)`, `func login(password: String)`) and Gradle
   task names. The price: an unquoted, letters-only value shaped like an identifier (`token: fooBar`).
-- **A word of a Gradle task path or a Bazel label** (`:feature:secret:test`, `//feature/password:lib`,
-  `@repo//auth/token:lib`) is no label for a password, a secret, a token or a credential; a label
+- **A word of a Gradle task path or a Bazel label**, alone or in a longer name (`:feature:secret:test`,
+  `:feature:client-secret:test`, `//feature/password:lib`, `//tools/api_token:upload`, `@repo//auth/token:lib`) is no label for a password, a secret, a token or a credential; a label
   after the task or the target still is (`:app:test --password=…`).
 - **Values already masked** (`[REDACTED]`, `****`, `<unset>`) and empty entries of an env dump
   (`DEPLOY_TOKEN: BUILD_STATUS:0 CI:true`).

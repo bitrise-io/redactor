@@ -124,8 +124,8 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"the last argument", []string{"client.login(password: password)", "Vault(secret: secret) {"}},
 		{"newValue", []string{"password = newValue", "secret = newValue ?? fallback"}},
 		{"a Gradle task", []string{
-			"> Task :feature:resetpassword:impl:compileDebugKotlin",
-			"> Task :feature:resetpassword:compileDebugKotlin FROM-CACHE",
+			"./gradlew feature:resetpassword:impl:compileDebugKotlin",
+			"./gradlew feature:resetpassword:compileDebugKotlin FROM-CACHE",
 			"password: testPassword",
 		}},
 	},

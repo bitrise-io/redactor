@@ -819,7 +819,7 @@ func (s *Session) refKeyValue(key, value string) string {
 // refExemptScope is the signatures the value of an exempt env goes through: the precise ones for an
 // env of free text, every contents one for any other.
 func refExemptScope(key string) string {
-	if refFreeText.MatchString(key) {
+	if refFreeText.MatchString(key) && !strings.HasPrefix(key, "BITRISE_CACHE_HIT__") {
 		return refPrecise
 	}
 

@@ -128,6 +128,11 @@ var freeTextKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:cache|version)_ke
 // notes, where a label is a word of a sentence (set the Authorization: Bearer <token>). Only the
 // declared secrets and the precise signatures apply to it.
 func isFreeTextEnv(name string) bool {
+	// A cache hit env goes through the contents signatures, whatever its key ends in.
+	if strings.HasPrefix(name, cacheHitKeyPrefix) {
+		return false
+	}
+
 	switch name {
 	case "BITRISE_GIT_MESSAGE", "BITRISE_GIT_COMMIT_MESSAGES",
 		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
@@ -156,10 +161,10 @@ const envVarName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`
 // a value holds no literal secret, so the rules that keep a label leave it as it is
 // (`--api-key "$NAME"`). One that opens with a single quote is a literal to the shell, and no
 // reference. So is the password of a URL's user info that is only a reference, with the host and the
-// path after it and, after a quote glued to them, text without a digit
+// path after it and, after a quote glued to them, text without a digit, all without a query
 // (x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label in the user name finds it.
 var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$|` +
-	`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?(?:/[^\s"']*)?(?:["'][^\n0-9]*)?$`)
+	`^\$(?:` + envVarName + `|\{` + envVarName + `\})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?(?:/[^\s"'?#&=]*)?(?:["'][^\n0-9?#&=]*)?$`)
 
 func isCommandEnv(name string) bool {
 	switch strings.ToLower(name) {

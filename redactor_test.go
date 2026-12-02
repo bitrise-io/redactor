@@ -4534,7 +4534,7 @@ func Test_RedactKeyValue_CacheHitEnvs(t *testing.T) {
 	checksum := strings.Repeat("9a8b7c6d", 8)
 	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
 
-	for _, key := range []string{"BITRISE_CACHE_HIT__gradle-cache-key", "BITRISE_CACHE_HIT__api_token", "BITRISE_CACHE_HIT__"} {
+	for _, key := range []string{"BITRISE_CACHE_HIT__gradle-cache-key", "BITRISE_CACHE_HIT__api_token", "BITRISE_CACHE_HIT__", "BITRISE_CACHE_HIT__gradle_cache_key"} {
 		for _, value := range []string{checksum, "exact", "partial"} {
 			assert.Equal(t, value, s.RedactKeyValue(key, value), key)
 		}
@@ -4677,6 +4677,8 @@ func Test_Redact_GradleTaskPathsAndBazelLabels(t *testing.T) {
 		"bazel test //feature/secret:tests //feature/password:lib",
 		"bazel build @acme//auth/token:lib //tools/credentials:go_default_library",
 		"ERROR: /src/tools/credentials/BUILD.bazel:295:2: GoCompilePkg //tools/credentials:go_default_library failed",
+		"./gradlew :feature:client-secret:test :feature:db_password:clean",
+		"bazel test //tools/api_token:upload //auth/client.secret:lib",
 	} {
 		assert.Equal(t, line, s.Redact(line))
 	}
@@ -4686,12 +4688,16 @@ func Test_Redact_GradleTaskPathsAndBazelLabels(t *testing.T) {
 		"./gradlew assemble -Psigning.password=hunter2":         "./gradlew assemble -Psigning.password=" + s.Placeholder("hunter2"),
 		"./gradlew :feature:secret:test --password=hunter2":     "./gradlew :feature:secret:test --password=" + s.Placeholder("hunter2"),
 		"bazel run //tools/credentials:upload -- --token=abc12": "bazel run //tools/credentials:upload -- --token=" + s.Placeholder("abc12"),
-		"secret: hunter2":                         "secret: " + s.Placeholder("hunter2"),
-		"ERROR:secret=hunter2":                    "ERROR:secret=" + s.Placeholder("hunter2"),
-		"app:password=hunter2":                    "app:password=" + s.Placeholder("hunter2"),
-		"options = {:password => 'hunter2'}":      "options = {:password => " + s.Placeholder("hunter2") + "}",
-		"config/secret: hunter2":                  "config/secret: " + s.Placeholder("hunter2"),
-		"https://ci.example.com/api/token=abc123": "https://ci.example.com/api/token=" + s.Placeholder("abc123"),
+		"secret: hunter2":                                        "secret: " + s.Placeholder("hunter2"),
+		"ERROR:secret=hunter2":                                   "ERROR:secret=" + s.Placeholder("hunter2"),
+		"app:password=hunter2":                                   "app:password=" + s.Placeholder("hunter2"),
+		"options = {:password => 'hunter2'}":                     "options = {:password => " + s.Placeholder("hunter2") + "}",
+		"config/secret: hunter2":                                 "config/secret: " + s.Placeholder("hunter2"),
+		"https://ci.example.com/api/token=abc123":                "https://ci.example.com/api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com//api/token=abc123":               "https://ci.example.com//api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com/api//x_token=abc123":             "https://ci.example.com/api//x_token=" + s.Placeholder("abc123"),
+		"./gradlew :app:test --client-secret=abc123":             "./gradlew :app:test --client-secret=" + s.Placeholder("abc123"),
+		"bazel run //tools/api_token:upload -- api_token=abc123": "bazel run //tools/api_token:upload -- api_token=" + s.Placeholder("abc123"),
 	} {
 		assert.Equal(t, want, s.Redact(line), line)
 	}
@@ -4713,6 +4719,10 @@ func Test_Redact_AShellVariableAsURLCredentials(t *testing.T) {
 	} {
 		assert.Equal(t, line, s.Redact(line))
 	}
+
+	// A literal secret in the query after the reference is still found.
+	queried := s.Redact("curl https://x-access-token:${GITHUB_TOKEN}@api.example.com/resource?token=abc123def456")
+	assert.NotContains(t, queried, "abc123def456")
 
 	for line, want := range map[string]string{
 		"git clone https://user:hunter2@github.com/acme/app.git":      "git clone https://" + s.Placeholder("user:hunter2") + "@github.com/acme/app.git",

@@ -317,6 +317,10 @@ func anyKey(string) bool { return true }
 // goldenFreeTextKey is a key of an env of free text: a commit message, release notes, and the others
 // 1.0.2 lists, or a key that ends in CACHE_KEY or VERSION_KEY as a word.
 func goldenFreeTextKey(key string) bool {
+	if strings.HasPrefix(key, "BITRISE_CACHE_HIT__") {
+		return false
+	}
+
 	return regexp.MustCompile(`^(?:BITRISE_GIT_MESSAGE|BITRISE_GIT_COMMIT_MESSAGES|GIT_CLONE_COMMIT_MESSAGE_SUBJECT|` +
 		`GIT_CLONE_COMMIT_MESSAGE_BODY|RELEASE_NOTES|ITERM_PROFILE|BITRISE_JIRA_ACCOUNT_ID|BITRISE_SECRET_FILTERING|` +
 		`BITRISE_SECRET_ENVS_FILTERING|BITRISE_SECRET_ENV_KEY_LIST)$|(?i:(?:^|[^a-z])(?:cache|version)_key$)`).MatchString(key)
@@ -557,7 +561,7 @@ var goldenExceptions = []goldenException{ //nolint:gochecknoglobals
 		regexp.MustCompile(`(?i)(?:passw(?:or)?d|passphrase|secret|tokens?|credentials?|key|authorization|account[-_]?id|_pat)(?:[-_.]?[a-z0-9]+)*["']?[ \t]*(?:=>|[:=])?[ \t]*$`),
 		regexp.MustCompile(`^((?i:(?:bearer|basic)[ \t]+)?\S+)`))},
 	{"the rest of a Gradle task path or a Bazel label after a label in it", nil, matchAfter(
-		regexp.MustCompile(`(?:(?:^|[\s"'=(\[,]):(?:[A-Za-z0-9_-]+:)+|//(?:[A-Za-z0-9_.-]+/)*)(?i:passw(?:or)?d|passphrase|secret|tokens?|credentials?):$`),
+		regexp.MustCompile(`(?:(?:^|[\s"'=(\[,]):(?:[A-Za-z0-9_-]+:)+|//(?:[A-Za-z0-9_.-]+/)*)[A-Za-z0-9_.-]*(?i:passw(?:or)?d|passphrase|secret|tokens?|credentials?):$`),
 		regexp.MustCompile(`^([^\n]*)`))},
 	{"the path inside a framework, after its name and the dot", nil, matchAfter(regexp.MustCompile(`[A-Za-z0-9_+-]\.$`),
 		regexp.MustCompile(`^((?:xc)?framework/[A-Za-z0-9_/+-]*)`))},
