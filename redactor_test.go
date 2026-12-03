@@ -481,7 +481,7 @@ func Test_RedactKeyValue_Exemptions(t *testing.T) {
 
 // An exempt env is not judged by its key or by how random its value looks, and is otherwise redacted
 // as the value of an env under a key no name rule matches: by every contents rule, labels included,
-// and in base64.
+// and in base64. An env of free text is redacted less (Test_RedactKeyValue_FreeTextEnvs).
 func Test_RedactKeyValue_ExemptEnvsLoseAllButWhatOnlyLooksRandom(t *testing.T) {
 	t.Parallel()
 
@@ -495,7 +495,7 @@ func Test_RedactKeyValue_ExemptEnvsLoseAllButWhatOnlyLooksRandom(t *testing.T) {
 	chargebee := "live_" + strings.Repeat("aB3dE6gH", 4)
 	encoded := base64.StdEncoding.EncodeToString([]byte("remote https://ci:pw123@example.com/repo.git"))
 
-	for _, key := range []string{"BITRISE_GIT_MESSAGE", "RELEASE_NOTES", "GRADLE_CACHE_KEY", "GIT_CLONE_COMMIT_MESSAGE_BODY"} {
+	for _, key := range []string{"PWD", "APPETIZE_IOS_PUBLIC_KEY", "BITRISE_CACHE_HIT__gradle"} {
 		for value, want := range map[string]string{
 			"fix: drop " + githubToken + " from the config":         "fix: drop " + s.Placeholder(githubToken) + " from the config",
 			"revert the test token " + exampleJWT:                   "revert the test token " + s.Placeholder(exampleJWT),
@@ -1086,6 +1086,13 @@ func Test_LoadConfigYAML_RejectsWhatWouldLeaveARuleOut(t *testing.T) {
 		"replace with a missing group": rule("part: contents\n    regex: '(a)bc'\n    replace: '$1REDACTED [REDACTED]'"),
 		"replace of a name rule":       rule("part: name\n    regex: '(a)bc'\n    replace: '$1[REDACTED]'"),
 		"unknown skip set":             rule("part: contents\n    regex: 'abc'\n    skipSets: [nope]"),
+		"skip and skips":               rule("part: contents\n    regex: 'abc'\n    skip: 'x'\n    skips: [{name: y, regex: 'y'}]"),
+		"skips entry without a regex":  rule("part: contents\n    regex: 'abc'\n    skips: [{name: y}]"),
+		"skips entry without a name":   rule("part: contents\n    regex: 'abc'\n    skips: [{regex: 'y'}]"),
+		"skips entry that skips all":   rule("part: contents\n    regex: 'abc'\n    skips: [{name: y, regex: 'x*'}]"),
+		"skips of a name rule":         rule("part: name\n    regex: 'abc'\n    skips: [{name: y, regex: 'y'}]"),
+		"a precise name rule":          rule("part: name\n    regex: 'abc'\n    precise: true"),
+		"a precise freeform rule":      rule("part: freeform\n    regex: 'abc'\n    precise: true"),
 		"empty skip set":               "skipSets:\n  none: []\n" + rule("part: contents\n    regex: 'abc'\n    skipSets: [none]"),
 		"skip set that does not parse": "skipSets:\n  bad: ['(']\n" + rule("part: contents\n    regex: 'abc'\n    skipSets: [bad]"),
 		"second document":              rule("part: contents\n    regex: 'abc'") + "---\nsignatures: []\n",
@@ -2390,9 +2397,9 @@ func leftAloneAfterALabel() []string {
 		"implementation androidx.credentials:credentials:1.5.0",
 		"no password is set.",
 		"The passphrase is cached",
-		"Authorization: Bearer $TOKEN",
+		"Authorization: Bearer $API_TOKEN",
 		"Authorization: $API_TOKEN",
-		`curl -H "Authorization: Bearer ${TOKEN}" https://example.com`,
+		`curl -H "Authorization: Bearer ${API_TOKEN}" https://example.com`,
 		`curl -H 'Authorization: token "$GITHUB_TOKEN"' https://example.com`,
 		"deploy --token $(cat token.txt) --verbose",
 		"export API_KEY=$(vault read -field=key secret/ci)",
@@ -2897,7 +2904,7 @@ func Test_LoadConfigYAML_ABracedGroupIsALabelToo(t *testing.T) {
 		s := mustNew(t, cfg).NewSession()
 
 		require.Equal(t, "pin=off", s.Redact("pin=off"), replace)
-		require.Equal(t, "pin=$PIN", s.Redact("pin=$PIN"), replace)
+		require.Equal(t, "pin=$APP_PIN", s.Redact("pin=$APP_PIN"), replace)
 		require.Regexp(t, `^pin=<hmac@[0-9a-f]{8}>$`, s.Redact("pin=1234"), replace)
 	}
 }
@@ -3278,10 +3285,39 @@ func Test_Redact_ASingleQuotedDollarIsNoVariableReference(t *testing.T) {
 	}
 
 	for _, line := range []string{
-		`deploy --token "$TOKEN"`, "deploy --token $TOKEN", "deploy --token ${TOKEN}", "--api-key \"$NAME\" \\",
-		"sh -c 'deploy --token $TOKEN'", `deploy --token "'$TOKEN'"`,
+		`deploy --token "$DEPLOY_TOKEN"`, "deploy --token $DEPLOY_TOKEN", "deploy --token ${DEPLOY_TOKEN}", "--api-key \"$API_KEY_2\" \\",
+		"sh -c 'deploy --token $DEPLOY_TOKEN'", `deploy --token "'$DEPLOY_TOKEN'"`, `--auth-token "${NPM_AUTH_TOKEN}"`,
 	} {
 		assert.Equal(t, line, s.Redact(line))
+	}
+}
+
+// Only a reference to an env of upper-case words joined by underscores is left after a label, or as
+// a URL's password: a password may start with a $.
+func Test_Redact_ADollarWordThatNamesNoEnvIsAPassword(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, value := range []string{"$Hunter2", "${pass}", "$ecret", "$ABC", "${ABC}", "$GITHUB_TOKENx", "$GITHUB_TOKEN-x", "${GITHUB_TOKEN", "$_GITHUB_TOKEN"} {
+		for _, line := range []string{
+			"deploy --password " + value, `deploy --password "` + value + `"`, "token=" + value, "--api-key " + value,
+			"Authorization: Bearer " + value,
+		} {
+			assert.NotContains(t, s.Redact(line), value, line)
+		}
+
+		line := "git clone https://user:" + value + "@github.com/acme/app.git"
+		assert.Equal(t, "git clone https://"+s.Placeholder("user:"+value)+"@github.com/acme/app.git", s.Redact(line), line)
+	}
+
+	for _, value := range []string{"$GITHUB_TOKEN", "${NPM_AUTH_TOKEN}", "$API_KEY_2"} {
+		for _, line := range []string{
+			"deploy --password " + value, `deploy --password "` + value + `"`, "token=" + value, "--api-key " + value,
+			"Authorization: Bearer " + value, "git clone https://user:" + value + "@github.com/acme/app.git",
+		} {
+			assert.Equal(t, line, s.Redact(line))
+		}
 	}
 }
 
@@ -4491,4 +4527,368 @@ func Test_Redact_AnEscapeBeforeAPlaceholderStopsAtAComma(t *testing.T) {
 	once := s.Redact(`password: \tb<hmac@0123abcd> cd`)
 	assert.Equal(t, once, s.Redact(once))
 	assert.NotContains(t, once, " cd")
+}
+
+// A Bitrise cache step sets BITRISE_CACHE_HIT__<cache key> to the checksum of what it restored, or to
+// exact or partial. The key is not judged and the checksum does not look random; the contents rules
+// still apply to the value.
+func Test_RedactKeyValue_CacheHitEnvs(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	checksum := strings.Repeat("9a8b7c6d", 8)
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+
+	for _, key := range []string{"BITRISE_CACHE_HIT__gradle-cache-key", "BITRISE_CACHE_HIT__api_token", "BITRISE_CACHE_HIT__", "BITRISE_CACHE_HIT__gradle_cache_key"} {
+		for _, value := range []string{checksum, "exact", "partial"} {
+			assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		}
+
+		assert.Equal(t, s.Placeholder(githubToken), s.RedactKeyValue(key, githubToken), key)
+		assert.Equal(t, "token="+s.Placeholder("abc123def456"), s.RedactKeyValue(key, "token=abc123def456"), key)
+	}
+
+	// Only the prefix of the step's envs exempts a value.
+	for _, key := range []string{"BITRISE_CACHE_HIT_gradle", "CACHE_HIT__gradle", "MY_BITRISE_CACHE_HIT__x"} {
+		assert.Equal(t, s.Placeholder(checksum), s.RedactKeyValue(key, checksum), key)
+	}
+}
+
+// A key that ends in ENV_KEYS or DOTENV_KEYS, whose words before that name no secret, may hold a list
+// of the names of envs in which a name has no underscore, when there are two names at least.
+func Test_RedactKeyValue_DotenvKeysListEnvNames(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for key, value := range map[string]string{
+		"EXPO_UNSAFE_DOTENV_KEYS": "PORT,API_URL,SENTRY_DSN",
+		"EXPO_PUBLIC_DOTENV_KEYS": "PORT, HOST",
+		"APP_ENV_KEYS":            "API_URL",
+		"APP_DOTENV_KEYS":         "PORT,HOST,NODE_ENV",
+	} {
+		assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+	}
+
+	for key, value := range map[string]string{
+		"EXPO_UNSAFE_DOTENV_KEYS": "PORT",
+		"APP_DOTENV_KEYS":         "hunter2",
+		"APP_ENV_KEYS":            "PORT,api_url",
+		"API_DOTENV_KEYS":         "PORT,API_URL",
+		"SIGNING_ENV_KEYS":        "PORT,API_URL",
+		"API_KEYS":                "PORT,API_URL",
+		"SIGNING_KEYS":            "PORT,API_URL",
+	} {
+		assert.Equal(t, s.Placeholder(value), s.RedactKeyValue(key, value), key)
+	}
+}
+
+// Commit messages, release notes and the other envs of free text lose their declared secrets, what
+// the precise rules find, a provider's token, a JWT, URL credentials, also in base64, and a value
+// after a label when it is one word. A value that runs into the prose after it (Authorization: Bearer
+// <token>. Then …), or a scheme with a word of a sentence, is left, and nothing looks random there.
+func Test_RedactKeyValue_FreeTextEnvs(t *testing.T) {
+	t.Parallel()
+
+	const (
+		commit = "0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d"
+		random = "kJ8sQ2mZ7xT4vB9nR1cW6yH3fD5gL0pAoEiUuY+/M4a="
+	)
+
+	s := newSession(t)
+	s.AddSecrets("hunter2")
+
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+	awsKey := "AKIA" + strings.Repeat("Q7", 8)
+	encoded := base64.StdEncoding.EncodeToString([]byte("remote https://ci:pw123@example.com/repo.git"))
+
+	for _, key := range []string{
+		"BITRISE_GIT_MESSAGE", "BITRISE_GIT_COMMIT_MESSAGES", "GIT_CLONE_COMMIT_MESSAGE_SUBJECT",
+		"GIT_CLONE_COMMIT_MESSAGE_BODY", "RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", "BITRISE_SECRET_ENV_KEY_LIST",
+		"GRADLE_CACHE_KEY", "APP_VERSION_KEY",
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION",
+	} {
+		for value, want := range map[string]string{
+			"fix: drop " + githubToken + " from the config": "fix: drop " + s.Placeholder(githubToken) + " from the config",
+			"rotate " + awsKey:                                      "rotate " + s.Placeholder(awsKey),
+			"revert the test token " + exampleJWT:                   "revert the test token " + s.Placeholder(exampleJWT),
+			"clone https://ci:pw123@example.com/repo.git":           "clone https://" + s.Placeholder("ci:pw123") + "@example.com/repo.git",
+			"notes " + encoded + " end":                             "notes " + s.Placeholder(encoded) + " end",
+			"the password is hunter2, rotate it":                    "the password is " + s.Placeholder("hunter2") + ", rotate it",
+			"token: abc123def456":                                   "token: " + s.Placeholder("abc123def456"),
+			"fix: password=abc123 in the test config":               "fix: password=" + s.Placeholder("abc123") + " in the test config",
+			"docs: run with --api-key abc123def456 or api_key=abc1": "docs: run with --api-key " + s.Placeholder("abc123def456") + " or api_key=" + s.Placeholder("abc1"),
+			"ci: docker login -u ci -p s3cr3t registry.example.com": "ci: docker login -u ci -p " + s.Placeholder("s3cr3t") + " registry.example.com",
+			"Authorization: Bearer abc123def456 then it works":      "Authorization: " + s.Placeholder("Bearer abc123def456") + " then it works",
+			// Accepted: a word after a label in prose is taken for its value.
+			"Pass --correlation-key abc to link the runs": "Pass --correlation-key " + s.Placeholder("abc") + " to link the runs",
+		} {
+			assert.Equal(t, want, s.RedactKeyValue(key, value), key)
+		}
+
+		for _, value := range []string{
+			"Docs: set the Authorization: Bearer <token>. Then run it.",
+			"Docs: send the Authorization: Bearer token. Then retry.",
+			"Authorization: OAuth flow set up for the staging app",
+			"Authorization: set it up in the settings",
+			`fix: the password: "my old pass" was kept`,
+			"password is required",
+			"revert " + commit,
+			"seed " + random,
+		} {
+			assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		}
+	}
+
+	// A rule that takes its label with the credential takes it there too, spaces in between.
+	codeClimate := "CODECLIMATE token " + strings.Repeat("0a1b2c3d", 8)
+	artifactory := "artifactory key " + strings.Repeat("aB3dE5fG", 14)
+
+	for _, value := range []string{"rotate the " + codeClimate, "rotate the " + artifactory} {
+		got := s.RedactKeyValue("RELEASE_NOTES", value)
+		assert.NotContains(t, got, strings.Repeat("0a1b2c3d", 8), value)
+		assert.NotContains(t, got, strings.Repeat("aB3dE5fG", 14), value)
+		assert.True(t, strings.HasPrefix(got, "rotate the <hmac@"), got)
+	}
+
+	// The same prose under an env that holds no free text is judged by the label rules in full.
+	for _, key := range []string{"BUILD_NOTES", "PWD"} {
+		assert.Equal(t, "Docs: set the Authorization: "+s.Placeholder("Bearer <token>.")+" Then run it.",
+			s.RedactKeyValue(key, "Docs: set the Authorization: Bearer <token>. Then run it."), key)
+	}
+}
+
+// In the list of the files a pull request changed, the path inside a framework, after its name and
+// the dot, is words that run together: no part of it is taken for random unless it looks random on
+// its own.
+func Test_RedactKeyValue_FrameworkPathsInAFileList(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	files := strings.Join([]string{
+		"Pods/OpenWrapSDK/OpenWrapSDK.xcframework/ios-arm64_x86_64-simulator/OpenWrapSDK.framework/Headers/OpenWrapSDK.h",
+		"Pods/Google-Mobile-Ads-SDK/Frameworks/GoogleMobileAdsFramework/GoogleMobileAds.xcframework/ios-arm64_x86_64-simulator/GoogleMobileAds.framework/Info.plist",
+		"Pods/OMSDK_Pubmatic/OMSDK_Pubmatic.xcframework/ios-arm64_x86_64-maccatalyst/OMSDK_Pubmatic.framework/OMSDK_Pubmatic",
+		"Vendor/Acme.framework/Versions/A2/x86_64-apple-ios13.0-simulator/AcmeKit",
+	}, "\n")
+
+	for _, key := range []string{"BITRISE_GIT_CHANGED_FILES", "BUILD_LOG"} {
+		assert.Equal(t, files, s.RedactKeyValue(key, files), key)
+		assert.Equal(t, strings.ReplaceAll(files, "\n", " "), s.RedactKeyValue(key, strings.ReplaceAll(files, "\n", " ")), key)
+	}
+
+	// A part that looks random on its own is still taken, and the same words are judged as before
+	// when no framework holds them.
+	random := "kJ8sQ2mZ7xT4vB9nR1cW6yH3fD5gL0pAoEiUuY4a"
+	assert.Equal(t, "Pods/Acme/Acme.xcframework/"+s.Placeholder(random)+"/Acme.framework/Acme",
+		s.RedactKeyValue("BITRISE_GIT_CHANGED_FILES", "Pods/Acme/Acme.xcframework/"+random+"/Acme.framework/Acme"))
+
+	plain := "build/xcframework/ios-arm64_x86_64-simulator/OpenWrapSDK"
+	assert.Equal(t, s.Placeholder(plain), s.RedactKeyValue("BITRISE_GIT_CHANGED_FILES", plain))
+}
+
+// A word of a Gradle task path or of a Bazel label is no label, but a label after the task or the
+// target is.
+func Test_Redact_GradleTaskPathsAndBazelLabels(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		"./gradlew :feature:secret:test :feature:password:clean",
+		"> Task :feature:secret:impl:compileDebugKotlin",
+		"> Task :core:credentials:impl:assembleRelease",
+		"bazel test //feature/secret:tests //feature/password:lib",
+		"bazel build @acme//auth/token:lib //tools/credentials:go_default_library",
+		"ERROR: /src/tools/credentials/BUILD.bazel:295:2: GoCompilePkg //tools/credentials:go_default_library failed",
+		"./gradlew :feature:client-secret:test :feature:db_password:clean",
+		"bazel test //tools/api_token:upload //auth/client.secret:lib",
+	} {
+		assert.Equal(t, line, s.Redact(line))
+	}
+
+	for line, want := range map[string]string{
+		"./gradlew assemble --password=hunter2":                 "./gradlew assemble --password=" + s.Placeholder("hunter2"),
+		"./gradlew assemble -Psigning.password=hunter2":         "./gradlew assemble -Psigning.password=" + s.Placeholder("hunter2"),
+		"./gradlew :feature:secret:test --password=hunter2":     "./gradlew :feature:secret:test --password=" + s.Placeholder("hunter2"),
+		"bazel run //tools/credentials:upload -- --token=abc12": "bazel run //tools/credentials:upload -- --token=" + s.Placeholder("abc12"),
+		"secret: hunter2":                                        "secret: " + s.Placeholder("hunter2"),
+		"ERROR:secret=hunter2":                                   "ERROR:secret=" + s.Placeholder("hunter2"),
+		"app:password=hunter2":                                   "app:password=" + s.Placeholder("hunter2"),
+		"options = {:password => 'hunter2'}":                     "options = {:password => " + s.Placeholder("hunter2") + "}",
+		"config/secret: hunter2":                                 "config/secret: " + s.Placeholder("hunter2"),
+		"https://ci.example.com/api/token=abc123":                "https://ci.example.com/api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com:8443//api/token=abc123":          "https://ci.example.com:8443//api/token=" + s.Placeholder("abc123"),
+		"https://ci:pw@ci.example.com:8443//api/token=abc123":    "https://" + s.Placeholder("ci:pw") + "@ci.example.com:8443//api/token=" + s.Placeholder("abc123"),
+		"https://[::1]:8443//api/token=abc123":                   "https://[::1]:8443//api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com//api/token=abc123":               "https://ci.example.com//api/token=" + s.Placeholder("abc123"),
+		"https://ci.example.com/api//x_token=abc123":             "https://ci.example.com/api//x_token=" + s.Placeholder("abc123"),
+		"./gradlew :app:test --client-secret=abc123":             "./gradlew :app:test --client-secret=" + s.Placeholder("abc123"),
+		"bazel run //tools/api_token:upload -- api_token=abc123": "bazel run //tools/api_token:upload -- api_token=" + s.Placeholder("abc123"),
+	} {
+		assert.Equal(t, want, s.Redact(line), line)
+	}
+}
+
+// A URL's password, or a user name with no password, that is only a reference to a shell variable
+// holds no secret; a literal one, or a reference with more glued to it, is redacted.
+func Test_Redact_AShellVariableAsURLCredentials(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		`git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/"`,
+		"git clone https://user:$GIT_TOKEN@github.com/acme/app.git",
+		"git clone https://$GIT_USER:${GIT_TOKEN}@github.com/acme/app.git",
+		"git clone https://$GIT_TOKEN@github.com/acme/app.git",
+		"git clone https://oauth2:${CI_JOB_TOKEN}@gitlab.example.com:8443/acme/app.git",
+	} {
+		assert.Equal(t, line, s.Redact(line))
+	}
+
+	// Only in a URL's user info: after any other label a reference with a host glued to it is a value.
+	for _, line := range []string{
+		"deploy --password ${GITHUB_TOKEN}@example.com",
+		"deploy --token=${GITHUB_TOKEN}@example.com",
+		"password: $GITHUB_TOKEN@example.com/x",
+	} {
+		assert.NotContains(t, s.Redact(line), "@example.com", line)
+	}
+
+	// A masked password there is left too, but not one with more glued to it or a query after it.
+	masked := "git clone https://x-access-token:[REDACTED]@github.com/acme/app.git"
+	assert.Equal(t, masked, s.Redact(masked))
+
+	for _, line := range []string{
+		"git clone https://x-access-token:[REDACTED]x@github.com/acme/app.git",
+		"curl https://x-access-token:****@api.example.com/x?token=abc123def456",
+	} {
+		got := s.Redact(line)
+		assert.NotContains(t, got, "[REDACTED]x", line)
+		assert.NotContains(t, got, "abc123def456", line)
+	}
+
+	// A literal secret in the query after the reference is still found.
+	queried := s.Redact("curl https://x-access-token:${GITHUB_TOKEN}@api.example.com/resource?token=abc123def456")
+	assert.NotContains(t, queried, "abc123def456")
+
+	for line, want := range map[string]string{
+		"git clone https://user:hunter2@github.com/acme/app.git":      "git clone https://" + s.Placeholder("user:hunter2") + "@github.com/acme/app.git",
+		"git clone https://user:${A}xyz@github.com/acme/app.git":      "git clone https://" + s.Placeholder("user:${A}xyz") + "@github.com/acme/app.git",
+		"git clone https://user:$GIT_TOKEN-x@github.com/acme/app.git": "git clone https://" + s.Placeholder("user:$GIT_TOKEN-x") + "@github.com/acme/app.git",
+		"git clone https://user:$Hunter2@github.com/acme/app.git":     "git clone https://" + s.Placeholder("user:$Hunter2") + "@github.com/acme/app.git",
+		"git clone https://$TOKEN@github.com/acme/app.git":            "git clone https://" + s.Placeholder("$TOKEN") + "@github.com/acme/app.git",
+		"git clone https://x-access-token:abc@github.com/acme/app":    "git clone https://" + s.Placeholder("x-access-token:abc") + "@github.com/acme/app",
+		`url."https://x-access-token:${T}1@github.com/".insteadOf`:    `url."https://` + s.Placeholder("x-access-token:${T}1") + `@github.com/".insteadOf`,
+	} {
+		assert.Equal(t, want, s.Redact(line), line)
+	}
+}
+
+// A key that ends in Flag or Version names a setting: the name rules leave its value, which the
+// other rules still judge.
+func Test_RedactKeyValue_KeysThatEndInFlagOrVersion(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+	random := "mP4tW8qB1nZ6xC3vR7kL2sD9fG5hJ0aYoEiUuQ+/N7b="
+
+	for key, value := range map[string]string{
+		"autofillDisableAuthRequirementBuildFlag": "some-hyphen-words",
+		"SECRET_SCANNING_FLAG":                    "enabled",
+		"AppleAuth_coreVersion":                   "1.2.3",
+		"googlePlayServicesAuthVersion":           "21.0.1",
+	} {
+		assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		assert.Equal(t, s.Placeholder(githubToken), s.RedactKeyValue(key, githubToken), key)
+	}
+
+	assert.Equal(t, s.Placeholder(random), s.RedactKeyValue("autofillDisableAuthRequirementBuildFlag", random))
+
+	// Only as the last word of the key.
+	for _, key := range []string{"AUTH_FLAG_TOKEN", "SECRET_VERSION_KEY_ID", "AUTH_TOKEN"} {
+		assert.Equal(t, s.Placeholder("some-hyphen-words"), s.RedactKeyValue(key, "some-hyphen-words"), key)
+	}
+}
+
+// A key that ends in commit glued to the word before it holds a commit: only a git object, 40 or 64
+// lower-case hexadecimal digits, is left under it.
+func Test_RedactKeyValue_CommitGluedToAWord(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+	sha1 := strings.Repeat("0a1b2c3d", 5)
+	sha256 := strings.Repeat("0a1b2c3d", 8)
+	githubToken := "ghp_" + strings.Repeat("a1B2", 9)
+	random := "qX5rT1wZ8mB3nC7vK2pL9sD4fG6hJ0aYoEiUuR+/P2c="
+
+	for _, key := range []string{"CODECOMMIT", "CURSORCOMMIT", "LASTCOMMIT"} {
+		for _, value := range []string{sha1, sha256} {
+			assert.Equal(t, value, s.RedactKeyValue(key, value), key)
+		}
+
+		for _, value := range []string{strings.ToUpper(sha1), random, githubToken, sha1 + "0"} {
+			assert.Equal(t, s.Placeholder(value), s.RedactKeyValue(key, value), key)
+		}
+
+		assert.Equal(t, "at "+s.Placeholder(sha1), s.RedactKeyValue(key, "at "+sha1), key)
+	}
+}
+
+// A value masked upstream is left: in a URL's user info, and in quotes with spaces or escaped line
+// ends after the mask, as a key file in JSON has it. A mask with more glued to it, or a word with a
+// digit after it, is not.
+func Test_Redact_MaskedMarkersAreLeftAlone(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, line := range []string{
+		"git clone https://[REDACTED]@github.com/acme/app.git",
+		"git clone https://user:[REDACTED]@github.com/acme/app.git",
+		"grpcs://[REDACTED]@remote.example.com",
+		"pip install --index-url https://ci:****@pypi.example.com/simple app",
+		`{"private_key": "[REDACTED]\n", "client_email": "ci@example.iam.gserviceaccount.com"}`,
+		`{"private_key": "[REDACTED]\r\n"}`,
+		`{"private_key": "[REDACTED] "}`,
+	} {
+		assert.Equal(t, line, s.Redact(line))
+	}
+
+	for _, line := range []string{
+		"git clone https://user:[REDACTED]x@github.com/acme/app.git",
+		"git clone https://user:hunter2@github.com/acme/app.git",
+		`{"private_key": "[REDACTED]x"}`,
+		`{"private_key": "****abc"}`,
+		"password: [REDACTED] hunter2",
+		`{"private_key": "[REDACTED]\nhunter2"}`,
+	} {
+		assert.NotEqual(t, line, s.Redact(line), line)
+	}
+
+	assert.Equal(t, `[REDACTED]\n`, s.RedactKeyValue("PRIVATE_KEY", `[REDACTED]\n`))
+	assert.Equal(t, s.Placeholder("[REDACTED]x"), s.RedactKeyValue("PRIVATE_KEY", "[REDACTED]x"))
+}
+
+// In an env of free text, a Chargebee key or a URL's user name and password in base64 is still found:
+// both rules are precise.
+func Test_RedactKeyValue_FreeTextEnvsFindPreciseShapesInBase64(t *testing.T) {
+	t.Parallel()
+
+	s := newSession(t)
+
+	for _, secret := range []string{"chargebee: live_" + strings.Repeat("aB3dE6gH", 4), "postgres://ci:pw9xT@db.example.com/app"} {
+		encoded := base64.StdEncoding.EncodeToString([]byte(secret))
+		got := s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", "creds "+encoded)
+		assert.Equal(t, "creds "+s.Placeholder(encoded), got, secret)
+	}
+
+	// The words of a commit message that start like such a key are left.
+	for _, value := range []string{"fix test_parseConfigurationFilesCorrectly", "drop live_previewEnabledForAllUsersNow"} {
+		assert.Equal(t, value, s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", value))
+	}
 }

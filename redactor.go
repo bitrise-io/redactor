@@ -68,9 +68,10 @@ var exemptKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:(?:cache(?:_primary
 	`key[_.](?:alias|prefix|name|unique)|restore[-_]keys)$|^git_config_key_\d+$`)
 
 // plainKeySuffix matches the end of a key whose value is a setting about a secret and not the secret:
-// AUTH_TYPE, TOKEN_TTL, COOKIE_DOMAIN. Its name is no reason to replace its value.
+// AUTH_TYPE, TOKEN_TTL, COOKIE_DOMAIN, a build flag or a dependency's version (AuthRequirementFlag,
+// googlePlayServicesAuthVersion). Its name is no reason to replace its value.
 var plainKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:type|method|domain|host|algorithm|rounds|name|secure|enabled|mode|timeout|` +
-	`ttl|expiry|length|count|size|seconds|prefix|url|uri|path|file|dir|always_auth)$`)
+	`ttl|expiry|length|count|size|seconds|prefix|url|uri|path|file|dir|always_auth|flag|version)$`)
 
 // secretURLKey matches a key whose URL is the secret itself, as a webhook's is: SLACK_WEBHOOK_URL,
 // WEBHOOK_SECRET_URL. A token in the path of such a URL has no label to find it by.
@@ -89,8 +90,9 @@ var (
 )
 
 // maskedValue matches a value something upstream has masked already: [REDACTED], ****, and a few
-// words in angle brackets (<unset>). Any other word in them may be a password.
-var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)$`)
+// words in angle brackets (<unset>), with escaped line ends after it, as a masked key file in JSON
+// has them ([REDACTED]\n). Any other word in them may be a password.
+var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|none|null|redacted|hidden|masked|not set|secret)>)(?:(?:\\r)?\\n)*$`)
 
 // envNameList matches a value that is the names of other envs, each of words and an underscore at
 // least (OTHER_ENV_NAME, NEXT_ONE), under a key that says its value is such a list, of the shapes
@@ -98,26 +100,91 @@ var maskedValue = regexp.MustCompile(`^(?:\[REDACTED\]|\*{3,}|<(?:unset|empty|no
 // (envNameListKey) upper-case words before ENVS, ENV_NAMES, VARS or VARIABLES (EXPORTED_ENVS) of
 // which none names a secret (secretWord: KEY_VARS). Under any other key, one that ends in
 // KEYS too, such a value may be a password made of words.
+//
+// Under a key that ends in ENV_KEYS or DOTENV_KEYS (EXPO_UNSAFE_DOTENV_KEYS), whose words before
+// that name no secret either, a list of two names or more may have names without an underscore
+// (dotenvNameList: PORT,API_URL).
 var (
 	envNameList    = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))+)*$`)
 	envNameListKey = regexp.MustCompile(`^[A-Z]+(?:_[A-Z]+)*_(?:ENVS|ENV_NAMES|VARS|VARIABLES)$`)
+	dotenvKeysKey  = regexp.MustCompile(`^([A-Z]+(?:_[A-Z]+)*)_(?:DOT)?ENV_KEYS$`)
+	dotenvNameList = regexp.MustCompile(`^[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))*(?:,\s*[A-Z]+[0-9]*(?:_(?:[A-Z]+[0-9]*|[0-9]+))*)+$`)
 	secretWord     = regexp.MustCompile(`(?i)pass|pwd|secret|token|credential|auth|api|private|signing|access|crypt|license|ssh|gpg|pgp|cert|cookie|session|master|deploy|shared|server|service|client|account|storage|jwt|rsa|aes|hmac|sdk|key|pin`)
 )
 
 func isEnvNameList(key, value string) bool {
+	if m := dotenvKeysKey.FindStringSubmatch(key); m != nil && !secretWord.MatchString(m[1]) {
+		return envNameList.MatchString(value) || dotenvNameList.MatchString(value)
+	}
+
 	listKey := key == "DestinationKeys" || key == "SourceKeys" || envNameListKey.MatchString(key) && !secretWord.MatchString(key)
 
 	return listKey && envNameList.MatchString(value)
 }
 
+// freeTextKeySuffix matches the end of a key whose value is free text too: a cache key or a version
+// key, which a step builds from words, paths and checksums.
+var freeTextKeySuffix = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:cache|version)_key$`)
+
+// isFreeTextEnv reports whether an env holds prose or other free text, a commit message or release
+// notes, where what follows a label may be the rest of a sentence (set the Authorization: Bearer
+// <token>. Then …). A rule that is not precise takes a value of one word only in it.
+func isFreeTextEnv(name string) bool {
+	// A cache hit env goes through the contents signatures, whatever its key ends in.
+	if strings.HasPrefix(name, cacheHitKeyPrefix) {
+		return false
+	}
+
+	switch name {
+	case "BITRISE_GIT_MESSAGE", "BITRISE_GIT_COMMIT_MESSAGES",
+		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
+		"RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName,
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION":
+		return true
+	default:
+		return freeTextKeySuffix.MatchString(name)
+	}
+}
+
+// cacheHitKeyPrefix starts the key of the env a Bitrise cache step sets for each key it restored,
+// to the checksum of what it restored, or to exact or partial.
+const cacheHitKeyPrefix = "BITRISE_CACHE_HIT__"
+
 // commandEnvSuffix matches the *_COMMAND / *_CMD / *_SCRIPT env-key naming convention.
 var commandEnvSuffix = regexp.MustCompile(`(?i)(_command|_cmd|_script)$`)
 
-// shellVarRef matches an inline value that is only a shell variable reference — `$FOO`, `${FOO}`,
-// optionally in double quotes and with a trailing line-continuation (`"$FOO" \`). Such a value holds
-// no literal secret, so the rules that keep a label leave it as it is (`--api-key "$NAME"`). One that
-// opens with a single quote is a literal to the shell, and no reference.
-var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$\{?[A-Za-z_][A-Za-z0-9_]*\}?["'\s\\]*$`)
+// envVarName matches the name of an env a shell variable reference may stand for: upper-case words
+// and digits joined by underscores, one at least (GITHUB_TOKEN). A password may start with a $
+// ($Hunter2, ${pass}, $ABC), so a reference to any other name is taken for one.
+const envVarName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+`
+
+// shellVarRef matches an inline value that is only a reference to an env, $NAME or ${NAME}
+// (envVarName), optionally in double quotes and with a trailing line-continuation (`"$NAME" \`). Such
+// a value holds no literal secret, so the rules that keep a label leave it as it is
+// (`--api-key "$NAME"`). One that opens with a single quote is a literal to the shell, and no
+// reference.
+var shellVarRef = regexp.MustCompile(`^\s*(?:"["'\s]*)?\$(?:` + envVarName + `|\{` + envVarName + `\})["'\s\\]*$`)
+
+// userInfoRef matches the password of a URL's user info that is only a reference to an env or a mask
+// ([REDACTED], ****), with the
+// host and the path after it and, after a quote glued to them, text without a digit, all without a
+// query (${GITHUB_TOKEN}@github.com/".insteadOf "…"), as a label at the end of the user name
+// (x-access-token:) finds it. userInfoBefore matches what stands before such a label: :// and the
+// rest of the user name.
+var (
+	userInfoRef = regexp.MustCompile(`^(?:\$(?:` + envVarName + `|\{` + envVarName + `\})|\[REDACTED\]|\*{3,})@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*(?::[0-9]+)?` +
+		`(?:/[^\s"'?#&=]*)?(?:["'][^\n0-9?#&=]*)?$`)
+	userInfoBefore = regexp.MustCompile(`://[^\s/?#@:]*$`)
+)
+
+// refersToAnEnv reports whether rest, the value after a label that stands at s[at:] and is label, is
+// only a reference to an env: after any label (shellVarRef), or as the password of a URL's user info
+// when the label ends the user name (userInfoRef).
+func refersToAnEnv(s string, at int, label, rest string) bool {
+	return shellVarRef.MatchString(rest) ||
+		strings.HasSuffix(label, ":") && userInfoRef.MatchString(rest) && userInfoBefore.MatchString(s[max(0, at-beforeWindow):at])
+}
 
 func isCommandEnv(name string) bool {
 	switch strings.ToLower(name) {
@@ -165,9 +232,17 @@ type Signature struct {
 	// `$1[REDACTED]`, and against the whole match otherwise. It is how a label rule says that `true`
 	// or `--verbose` after its label is no secret. Not for name rules.
 	Skip string `yaml:"skip,omitempty"`
+	// Skips is Skip as a list of named entries, each with examples of what it leaves: a match is left
+	// when any entry matches it. A signature has Skip or Skips, not both.
+	Skips []SkipEntry `yaml:"skips,omitempty"`
 	// SkipSets names sets of the config whose regexps are further values to leave alone, matched
 	// against the same text as Skip.
 	SkipSets []string `yaml:"skipSets,omitempty"`
+	// Precise marks a contents signature that knows a secret by a shape of its own (a provider's
+	// prefix, a JWT, a key block) and not by a label or a guess. In the envs that hold prose
+	// (isFreeTextEnv), any other one takes a value of one word only, and only these are looked for in
+	// base64.
+	Precise bool `yaml:"precise,omitempty"`
 
 	before   *regexp.Regexp
 	skip     *regexp.Regexp
@@ -181,12 +256,26 @@ type Signature struct {
 	match *matchPath
 	// toEndOfLine is set when Regex takes a ${value:toEndOfLine}.
 	toEndOfLine bool
+	// oneWord is set on the copies of the rules that are not precise that an env of free text goes
+	// through: a match whose value runs into prose (runsIntoProse) is left there.
+	oneWord bool
+}
+
+// SkipEntry is one regexp of a signature's Skips: what it is for, the regexp, matched as Skip is, and
+// lines it leaves alone, which the tests of the bundled config check.
+type SkipEntry struct {
+	Name     string   `yaml:"name"`
+	Regex    string   `yaml:"regex"`
+	Examples []string `yaml:"examples,omitempty"`
 }
 
 // Redactor is a config-bound factory for Sessions. It holds no secret values and performs no redaction
 // itself; call NewSession to redact.
 type Redactor struct {
 	config *Config
+	// freeText is the contents signatures an env of free text goes through, those that are not
+	// precise marked oneWord.
+	freeText []Signature
 	// key is the placeholder key of the sessions that are not given one: random, so that their
 	// placeholders can't be compared with any other process's.
 	key []byte
@@ -222,7 +311,44 @@ func New(config *Config) (*Redactor, error) {
 		return nil, fmt.Errorf("redactor: %w", err)
 	}
 
-	return &Redactor{config: config, key: key}, nil
+	return &Redactor{config: config, freeText: freeTextSignatures(config.Signatures), key: key}, nil
+}
+
+// freeTextSignatures is the contents signatures, those that are not precise and keep a label marked
+// oneWord. One without a Replace takes its label with the credential, which ends the match.
+func freeTextSignatures(signatures []Signature) []Signature {
+	var out []Signature
+
+	for _, sig := range signatures {
+		if sig.Part == PartContents {
+			sig.oneWord = !sig.Precise && sig.Replace != ""
+			out = append(out, sig)
+		}
+	}
+
+	return out
+}
+
+// schemeWord matches the scheme of an Authorization credential and the space after it, which make
+// one word with the credential.
+var schemeWord = regexp.MustCompile(`^(?i:bearer|basic|token|negotiate|ntlm)(?:\\?\s)+`)
+
+// proseWord matches a word of a sentence, or one in angle brackets that stands for a value, with
+// punctuation after it: token., <token>.
+var proseWord = regexp.MustCompile(`^(?:<[A-Za-z_ -]+>|[A-Z]?[a-z]+|[A-Z]+)[.,;:!?)]*$`)
+
+// runsIntoProse reports whether the value a label rule would replace in free text is more than one
+// word, a scheme and its credential counted as one, or is a scheme and a word of a sentence
+// (Authorization: Bearer <token>. in a commit message).
+func runsIntoProse(value string) bool {
+	if scheme := schemeWord.FindString(value); scheme != "" {
+		value = value[len(scheme):]
+		if proseWord.MatchString(value) {
+			return true
+		}
+	}
+
+	return strings.ContainsAny(value, " \t\r\n")
 }
 
 // ExtractSecretValues returns the secret values of the environment of a Bitrise build: the values of
@@ -304,7 +430,7 @@ func isExemptEnv(name, value string) bool {
 func isPlainEnv(name, value string) bool {
 	trimmed := strings.TrimSpace(value)
 
-	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) {
+	if value == "" || switchValue.MatchString(trimmed) || smallNumber.MatchString(trimmed) || strings.HasPrefix(name, cacheHitKeyPrefix) {
 		return true
 	}
 
@@ -313,7 +439,8 @@ func isPlainEnv(name, value string) bool {
 		"GIT_CLONE_COMMIT_MESSAGE_SUBJECT", "GIT_CLONE_COMMIT_MESSAGE_BODY",
 		"RELEASE_NOTES", "ITERM_PROFILE", "BITRISE_JIRA_ACCOUNT_ID",
 		"SSH_AUTH_SOCK", "DESKTOP_SESSION", "GDMSESSION", "PWD", "OLDPWD",
-		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName:
+		"BITRISE_SECRET_FILTERING", "BITRISE_SECRET_ENVS_FILTERING", secretEnvKeyListName,
+		"BUILDKITE_MESSAGE", "CI_COMMIT_MESSAGE", "CI_COMMIT_TITLE", "CI_COMMIT_DESCRIPTION":
 		return true
 	default:
 		return exemptKeySuffix.MatchString(camelBoundary.ReplaceAllString(name, "${1}_${2}"))
@@ -328,9 +455,22 @@ const (
 	scopeContents scope = iota
 	// scopeLine is every contents and every freeform signature, for a line.
 	scopeLine
+	// scopePrecise is the precise contents signatures, for base64 in the value of an env of free text.
+	scopePrecise
+	// scopeFreeText is the contents signatures, for the value of an env of free text, where those
+	// that are not precise take one word (Redactor.freeText).
+	scopeFreeText
 )
 
 func (sig *Signature) in(sc scope) bool {
+	if sc == scopePrecise {
+		return sig.Part == PartContents && sig.Precise
+	}
+
+	if sc == scopeFreeText {
+		return sig.Part == PartContents
+	}
+
 	return sig.Part == PartContents || sig.Part == PartFreeform && sc == scopeLine
 }
 
@@ -382,8 +522,13 @@ func (r *Redactor) redactSignatures(s string, p placeholders, sc scope, t *track
 	l := newLine(s)
 	defer l.release()
 
-	for i := range r.config.Signatures {
-		sig := &r.config.Signatures[i]
+	signatures := r.config.Signatures
+	if sc == scopeFreeText {
+		signatures = r.freeText
+	}
+
+	for i := range signatures {
+		sig := &signatures[i]
 		if !sig.in(sc) {
 			continue
 		}

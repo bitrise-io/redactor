@@ -35,6 +35,8 @@ func FuzzRedactMatchesTheReference(f *testing.F) {
 	f.Add("HUNTER_TWO", "KEY_VARS", "", "")
 	f.Add("HUNTER_TWO, OTHER_ONE", "PIN_ENVS", "", "")
 
+	addSeedsOf110(f)
+
 	// A declared secret with a ( glued to it, which a rule takes as it does with nothing declared.
 	f.Add(`say password=hunter2(`, "0", "say password=hunter2", "0")
 
@@ -217,4 +219,15 @@ func keepsPlaceholders(t *testing.T, input string, outputs map[string]string) {
 			}
 		}
 	}
+}
+
+// addSeedsOf110 adds the shapes of 1.1.0: a cache hit, a dotenv list, a commit message, a framework
+// path, a Gradle task path, a Bazel label and a reference to an env as a URL's password.
+func addSeedsOf110(f *testing.F) {
+	f.Add(rep("9a8b7c6d", 8)+" token=abc", "BITRISE_CACHE_HIT__key", "", "")
+	f.Add("PORT,API_URL", "EXPO_UNSAFE_DOTENV_KEYS", "", "")
+	f.Add("set the Authorization: Bearer <token>. --correlation-key abc ghp_"+rep("a1B2", 9), "GIT_CLONE_COMMIT_MESSAGE_BODY", "abc", "")
+	f.Add("Pods/A/A.xcframework/ios-arm64_x86_64-simulator/A.framework/A", "BITRISE_GIT_CHANGED_FILES", "", "")
+	f.Add("./gradlew :feature:secret:test //feature/password:lib --password=hunter2", "", "hunter2", "")
+	f.Add(`url."https://x-access-token:${GITHUB_TOKEN}@github.com/".insteadOf "https://github.com/" user:$Hunter2@x`, "", "", "")
 }

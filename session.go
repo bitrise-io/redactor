@@ -115,9 +115,11 @@ func (s *Session) AddSecretsFromEnvs(envs map[string]string) {
 // RedactKeyValue redacts a single env entry: signature redaction (a name rule matching the key
 // replaces the whole value; otherwise every contents rule is applied to the value), then base64, then
 // what looks random in the value is replaced unless the key names a hash or an id, and the declared
-// secret values are masked as Redact masks them. Loop it to redact an env map. Three kinds of entry
+// secret values are masked as Redact masks them. Loop it to redact an env map. Four kinds of entry
 // are the exception. A reference to a secret kept elsewhere (arn:…, sm://…) only loses declared
-// secrets. An exempt one (isExemptEnv) goes through the contents rules and base64, as under a key no
+// secrets. One that holds free text (isFreeTextEnv: a commit message, release notes) goes through the
+// contents rules, of which those that are not precise take a value of one word only, and base64 of
+// what the precise ones find; nothing looks for random strings in it. Any other exempt one (isExemptEnv) goes through the contents rules and base64, as under a key no
 // name rule matches, and nothing looks for random strings in it. A command/script-bearing one
 // (isCommandEnv) that no name rule matches is redacted as Redact does it.
 func (s *Session) RedactKeyValue(key, value string) string {
@@ -147,6 +149,10 @@ func (s *Session) RedactKeyValue(key, value string) string {
 	}
 
 	switch {
+	case isFreeTextEnv(key):
+		return s.redactTracked(value, runs, func(str string, t *tracker) string {
+			return s.r.redactBase64(s.r.redactSignatures(str, s.placeholders, scopeFreeText, t), s.placeholders, scopePrecise, t)
+		})
 	case exempt:
 		return s.redactTracked(value, runs, func(str string, t *tracker) string {
 			return s.r.redactValue(str, s.placeholders, t)

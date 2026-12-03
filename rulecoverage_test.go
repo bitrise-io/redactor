@@ -2,6 +2,7 @@
 package redactor
 
 import (
+	"encoding/base64"
 	"maps"
 	"regexp/syntax"
 	"slices"
@@ -124,16 +125,18 @@ var skipSetExamples = map[string][]skipEntryExamples{ //nolint:gochecknoglobals
 		{"the last argument", []string{"client.login(password: password)", "Vault(secret: secret) {"}},
 		{"newValue", []string{"password = newValue", "secret = newValue ?? fallback"}},
 		{"a Gradle task", []string{
-			"> Task :feature:resetpassword:impl:compileDebugKotlin",
-			"> Task :feature:resetpassword:compileDebugKotlin FROM-CACHE",
+			"./gradlew feature:resetpassword:impl:compileDebugKotlin",
+			"./gradlew feature:resetpassword:compileDebugKotlin FROM-CACHE",
 			"password: testPassword",
 		}},
 	},
 	"code_token": {
 		{"an identifier", []string{"  19 |         session.refreshToken = newValue", "  52 |         store.accessToken = credentials.accessToken"}},
-		{"selector labels or a Gradle task under modules", []string{"> Task :core:credentials:impl:lint", "> Task :lib:tokens:data:compileDebugKotlin", "credentials: admin:test"}},
+		// A task path that starts with a colon has no label in it (the before of the rules); one given
+		// without it, as ./gradlew takes it, does.
+		{"selector labels or a Gradle task under modules", []string{"./gradlew core:credentials:impl:lint", "./gradlew lib:tokens:data:compileDebugKotlin", "credentials: admin:test"}},
 		{"the label again", []string{"  27 |         let upload = Uploader(token: token, retries: retries)", "    api_key: value"}},
-		{"a bare Gradle task", []string{"> Task :feature:tokens:lint", "> Task :app:credentials:dependencies"}},
+		{"a bare Gradle task", []string{"./gradlew feature:tokens:lint", "./gradlew app:credentials:dependencies"}},
 		{"a fetch credentials mode", []string{`fetch(url, {"credentials":"omit"})`, "credentials: same-origin"}},
 		{"a Maven coordinate", []string{"implementation androidx.credentials:credentials:1.5.0"}},
 	},
@@ -236,6 +239,87 @@ func TestBundledSkipSetEntriesRunToTheEndOfTheValue(t *testing.T) {
 			tree, err := syntax.Parse(entry, syntax.Perl)
 			require.NoError(t, err)
 			assert.True(t, endsAtEnd(tree), "%s of skip set %q does not end in $", entry, set)
+		}
+	}
+}
+
+// Each entry of a signature's skips leaves its examples, and is the only entry that does: without it
+// they are redacted, without any other one they are still left. The rule still redacts its own
+// examples (signatureExamples), so no entry switches it off.
+func TestEverySkipsEntryLeavesItsExamplesAndNoOtherDoes(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := DefaultConfig()
+	require.NoError(t, err)
+
+	full := mustNew(t, cfg).NewSession(WithKey("coverage"))
+	found := false
+
+	for i, sig := range cfg.Signatures {
+		for j, entry := range sig.Skips {
+			found = true
+
+			t.Run(sig.Name+": "+entry.Name, func(t *testing.T) {
+				t.Parallel()
+
+				require.NotEmpty(t, entry.Examples, "a skips entry of the bundled config needs examples")
+
+				without := func(k int) *Session {
+					sigs := slices.Clone(cfg.Signatures)
+					sigs[i].Skips = slices.Clone(sigs[i].Skips)
+					sigs[i].Skips[k].Regex = neverMatches
+
+					return mustNew(t, &Config{SkipSets: cfg.SkipSets, Values: cfg.Values, Signatures: sigs}).NewSession(WithKey("coverage"))
+				}
+
+				own := without(j)
+
+				for _, example := range entry.Examples {
+					assert.Equal(t, example, full.Redact(example), "the config is to leave this alone")
+					assert.NotEqual(t, example, own.Redact(example), "left without %q too", entry.Name)
+
+					for k, other := range sig.Skips {
+						if k != j {
+							assert.Equal(t, example, without(k).Redact(example), "needs %q too", other.Name)
+						}
+					}
+				}
+			})
+		}
+
+		if len(sig.Skips) > 0 {
+			for _, example := range examplesFor(t, sig.Name) {
+				assert.NotEqual(t, example, full.Redact(example), "%s: its skips leave its own example", sig.Name)
+			}
+		}
+	}
+
+	require.True(t, found, "no signature of the bundled config has skips")
+}
+
+// In an env of free text only the precise rules look into base64, so the example of each precise rule
+// is still redacted there when it is base64 encoded, as it is under any other key.
+func TestFreeTextEnvsRedactThePreciseRulesInBase64(t *testing.T) {
+	t.Parallel()
+
+	cfg, err := DefaultConfig()
+	require.NoError(t, err)
+
+	s := mustNew(t, cfg).NewSession(WithKey("coverage"))
+
+	for _, sig := range cfg.Signatures {
+		if !sig.Precise {
+			continue
+		}
+
+		for _, example := range examplesFor(t, sig.Name) {
+			encoded := base64.StdEncoding.EncodeToString([]byte("creds " + example))
+			if !s.r.isBase64Secret(encoded, s.placeholders, scopeLine) {
+				continue // nothing finds it in base64 under any key
+			}
+
+			got := s.RedactKeyValue("GIT_CLONE_COMMIT_MESSAGE_BODY", "notes "+encoded+" end")
+			assert.NotContains(t, got, encoded, "%s: %q", sig.Name, example)
 		}
 	}
 }

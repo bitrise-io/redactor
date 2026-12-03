@@ -44,10 +44,11 @@ var hashKey = regexp.MustCompile(`(?i)sha[0-9]*(?:[^a-z]|$)|sha(?:sum)?$|checksu
 	`buildid|objectid|entry)s?(?:[^a-z]|$)`)
 
 // commitKey matches the keys that end in a word a commit is often kept under although it names
-// nothing (MERGE_BASE, SENTRY_RELEASE, BEFORE). Other things are kept under such words too, a keystore
-// under RELEASE, so only a value that is nothing but a commit hash, a gitObject, is left to them.
+// nothing (MERGE_BASE, SENTRY_RELEASE, BEFORE), or in commit glued to the word before it
+// (LASTCOMMIT, CODECOMMIT). Other things are kept under such words too, a keystore under RELEASE, so
+// only a value that is nothing but a commit hash, a gitObject, is left to them.
 var (
-	commitKey = regexp.MustCompile(`(?i)(?:^|[^a-z])(?:base|release|current|before|after)s?$`)
+	commitKey = regexp.MustCompile(`(?i)(?:(?:^|[^a-z])(?:base|release|current|before|after)s?|commit)$`)
 	gitObject = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
@@ -378,6 +379,10 @@ func randomSpans(key, value string) []span {
 // name, and also without it, as a random part may stand before the name. The word that holds the
 // token begins at word.
 func tokenSpans(value string, word, start, end int) []span {
+	if inBundle(value, start, end) {
+		return randomSegments(value, word, start, end)
+	}
+
 	switch random, repository := randomAt(value, word, start, end), gitRepository(value, end); {
 	case random && repository && repositoryOwner(value, start, end):
 		return withoutRepository(value, word, start, end, randomParts(value, word, start, end))
@@ -390,6 +395,40 @@ func tokenSpans(value string, word, start, end int) []span {
 	}
 
 	return nil
+}
+
+// bundleDirectory matches the start of a token that goes on into an Xcode framework after its name
+// and the dot: OpenWrapSDK.xcframework/ios-arm64_x86_64-simulator/OpenWrapSDK.framework/…, as a
+// file list of a pull request has them (BITRISE_GIT_CHANGED_FILES).
+var bundleDirectory = regexp.MustCompile(`^(?:xc)?framework/`)
+
+// inBundle reports whether the token value[start:end] is the path inside a framework, after its name
+// and the dot (bundleDirectory). The words of such a path run together into what looks random.
+func inBundle(value string, start, end int) bool {
+	return start > 0 && value[start-1] == '.' && bundleDirectory.MatchString(value[start:end])
+}
+
+// randomSegments is what to replace of the token value[start:end] judged one part between its slashes
+// at a time: the parts that look random on their own.
+func randomSegments(value string, word, start, end int) []span {
+	var spans []span
+
+	for from := start; from < end; {
+		to := strings.IndexByte(value[from:end], '/')
+		if to < 0 {
+			to = end
+		} else {
+			to += from
+		}
+
+		if to > from && randomAt(value, word, from, to) {
+			spans = append(spans, span{start: from, end: to})
+		}
+
+		from = to + 1
+	}
+
+	return spans
 }
 
 // repositoryOwner reports whether the last part of the token value[start:end], after its last slash,
